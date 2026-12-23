@@ -24,11 +24,9 @@ export function extractTigrisStorageKey(urlOrKey: string | null | undefined): st
       const parsed = new URL(trimmed);
       const host = parsed.hostname.toLowerCase();
 
-      // Check if it's a Tigris domain (e.g. fly.storage.tigris.dev, storage.tigris.dev)
       if (host.includes("tigris.dev")) {
         let path = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
         const bucketName = process.env.TIGRIS_BUCKET_NAME || "forensix-evidence";
-        // If path-style URL (fly.storage.tigris.dev/<bucket>/<key>)
         if (path.startsWith(`${bucketName}/`)) {
           path = path.slice(bucketName.length + 1);
         } else if (path.startsWith("forensix-evidence/")) {
@@ -37,31 +35,40 @@ export function extractTigrisStorageKey(urlOrKey: string | null | undefined): st
         return path || null;
       }
 
-      // External 3rd party URL (e.g. googleusercontent, github avatar)
       return null;
     } catch {
       return null;
     }
   }
 
-  // 3. If it's a local static asset (e.g., "/images/suspects/...") or data URI
+  // 3. Local static asset or data URI
   if (trimmed.startsWith("/") || trimmed.startsWith("data:")) {
     return null;
   }
 
-  // 4. Otherwise, it's a raw storage key (e.g., "criminals/mugshots/...")
+  // 4. Raw storage key
   return trimmed.replace(/^\/+/, "");
+}
+
+export interface StorageUrlOptions {
+  /**
+   * Optional derivative preview width (e.g. 64, 128, 256, 512, 1024).
+   * Requests a WebP preview derivative from /api/storage without altering
+   * the original forensic file stored in Tigris.
+   */
+  width?: 64 | 128 | 256 | 512 | 1024;
 }
 
 /**
  * Ensures an image or asset URL is safe for browser and Next.js Image rendering.
- * - Extracts Tigris S3 storage keys and routes them through the direct streaming /api/storage?key=...
- * - Passes through static public paths (/images/...) and non-Tigris absolute URLs (Google/GitHub avatars) as-is.
- * - If null/undefined/empty, returns the provided fallback.
+ * - Extracts Tigris S3 storage keys and routes them through the authenticated /api/storage endpoint.
+ * - Optionally appends `&w=<width>` to request lightweight WebP preview derivatives for cards/avatars.
+ * - Passes through static public paths (/images/...) and non-Tigris absolute URLs as-is.
  */
 export function getSafeStorageUrl(
   urlOrKey: string | null | undefined,
-  fallback: string | null = "/images/suspects/arun-prakash.jpg"
+  fallback: string | null = "/images/suspects/arun-prakash.jpg",
+  options?: StorageUrlOptions
 ): string | null {
   if (!urlOrKey || typeof urlOrKey !== "string") {
     return fallback;
@@ -71,13 +78,12 @@ export function getSafeStorageUrl(
     return fallback;
   }
 
-  // Check if it's a Tigris asset
   const tigrisKey = extractTigrisStorageKey(trimmed);
   if (tigrisKey) {
-    return `/api/storage?key=${encodeURIComponent(tigrisKey)}`;
+    const widthParam = options?.width ? `&w=${options.width}` : "";
+    return `/api/storage?key=${encodeURIComponent(tigrisKey)}${widthParam}`;
   }
 
-  // If local static path or external URL
   if (
     trimmed.startsWith("/") ||
     trimmed.startsWith("http://") ||
@@ -89,4 +95,3 @@ export function getSafeStorageUrl(
 
   return fallback;
 }
-

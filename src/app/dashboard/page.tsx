@@ -1,8 +1,7 @@
 import { Suspense } from "react";
-import { headers } from "next/headers";
 import Link from "next/link";
 import { Plus, Sparkles } from "lucide-react";
-import { auth } from "@/lib/auth";
+import { getSessionUser } from "@/lib/session";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { DashboardContent } from "@/features/dashboard/components/dashboard-content";
 import { DashboardSkeleton } from "@/features/dashboard/components/dashboard-skeleton";
@@ -32,17 +31,14 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function Page() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  const userName = session?.user?.name || "Investigator";
-  const user = session?.user
+  const sessionUser = await getSessionUser();
+  const userName = sessionUser?.name || "Investigator";
+  const user = sessionUser
     ? {
-        name: session.user.name,
-        email: session.user.email,
-        avatar: session.user.image || undefined,
-        role: (session.user as { role?: string })?.role || "INVESTIGATOR",
+        name: sessionUser.name,
+        email: sessionUser.email,
+        avatar: sessionUser.avatar,
+        role: sessionUser.role,
       }
     : undefined;
 

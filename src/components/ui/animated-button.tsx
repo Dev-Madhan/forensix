@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { motion, MotionProps } from "framer-motion";
+import { motion, type MotionProps } from "motion/react";
 import { cn } from "@/lib/utils";
 
 export type AnimatedButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> &

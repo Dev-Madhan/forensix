@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { Inter, Space_Grotesk, Bricolage_Grotesque } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
 import { HeaderServer } from "@/components/layout/header-server";
@@ -38,7 +39,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     >
       <body className="min-h-full flex flex-col font-sans">
         <TooltipProvider>
-          <HeaderServer />
+          <Suspense fallback={null}>
+            <HeaderServer />
+          </Suspense>
           <ToastListener />
           {children}
           <Toaster

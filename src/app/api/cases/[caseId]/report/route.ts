@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
-import { headers } from "next/headers";
 import React from "react";
 import { renderToBuffer } from "@react-pdf/renderer";
 
-import { auth } from "@/lib/auth";
+import { getServerSession } from "@/lib/session";
 import { CaseReportDocument } from "@/features/reports/pdf/CaseReportDocument";
 import { getCaseReportSource } from "@/features/reports/queries";
 import { buildCaseReportData } from "@/features/reports/buildReportData";
@@ -25,21 +24,15 @@ export async function GET(
       );
     }
 
-    // Authenticate current session if available
-    let sessionUser: { name?: string; role?: string } | undefined;
-    try {
-      const session = await auth.api.getSession({
-        headers: await headers(),
-      });
-      if (session?.user) {
-        sessionUser = {
-          name: session.user.name,
-          role: (session.user as { role?: string })?.role || "INVESTIGATOR",
-        };
-      }
-    } catch (authErr) {
-      console.warn("Session authentication fallback in report generation:", authErr);
+    // Enforce authenticated investigator session for case report PDF generation
+    const session = await getServerSession();
+    if (!session?.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const sessionUser = {
+      name: session.user.name,
+      role: (session.user as { role?: string })?.role || "INVESTIGATOR",
+    };
 
     // Retrieve report source (Prisma database record with fallback)
     const source = await getCaseReportSource(caseId);
@@ -56,7 +49,7 @@ export async function GET(
 
     // Render PDF Document directly into a Node.js Buffer
     const pdfBuffer = await renderToBuffer(
-      React.createElement(CaseReportDocument, { data: reportData }) as any
+      React.createElement(CaseReportDocument, { data: reportData }) as React.ReactElement<Record<string, unknown>>
     );
 
     // Record audit event in the background (fire and forget / non-blocking)

@@ -1,11 +1,10 @@
 import fs from "fs";
 import path from "path";
 import { NextResponse } from "next/server";
-import { headers } from "next/headers";
 import React from "react";
 import { renderToBuffer } from "@react-pdf/renderer";
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
+import { getServerSession } from "@/lib/session";
 import { extractTigrisStorageKey, getSafeStorageUrl } from "@/lib/storage-url";
 import { tigris, TIGRIS_BUCKET } from "@/lib/tigris";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
@@ -101,27 +100,16 @@ export async function GET(
       );
     }
 
-    // 1. Authenticate investigator session
-    let sessionUser: { name: string; badgeId?: string; role: string } = {
-      name: "Authorized Investigator",
-      badgeId: "FX-INVESTIGATOR",
-      role: "INVESTIGATOR",
-    };
-
-    try {
-      const session = await auth.api.getSession({
-        headers: await headers(),
-      });
-      if (session?.user) {
-        sessionUser = {
-          name: session.user.name || "Authorized Investigator",
-          badgeId: (session.user as any)?.badgeId || "REG-FORENSIX",
-          role: (session.user as any)?.role || "INVESTIGATOR",
-        };
-      }
-    } catch (err) {
-      console.warn("Session retrieval fallback in criminal dossier generation:", err);
+    // 1. Require authenticated investigator session
+    const session = await getServerSession();
+    if (!session?.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const sessionUser = {
+      name: session.user.name || "Authorized Investigator",
+      badgeId: (session.user as { badgeId?: string })?.badgeId || "REG-FORENSIX",
+      role: (session.user as { role?: string })?.role || "INVESTIGATOR",
+    };
 
     // 2. Fetch full criminal profile with relations
     const criminal = await prisma.criminal.findFirst({
@@ -187,14 +175,14 @@ export async function GET(
     // 4. Resolve safe mugshot storage image as Base64 Data URI for deterministic PDF rendering
     const resolvedMugshotUrl = await resolveImageAsDataUri(criminal.mugshotUrl);
 
-    const demographics = (criminal.demographics as Record<string, any>) || {};
+    const demographics = (criminal.demographics as Record<string, string | number | string[] | undefined>) || {};
 
     // 5. Calculate age
     let computedAge: string | number = "N/A";
     if (criminal.dateOfBirth) {
       const diffMs = Date.now() - new Date(criminal.dateOfBirth).getTime();
       computedAge = Math.floor(diffMs / (1000 * 60 * 60 * 24 * 365.25));
-    } else if (demographics.age) {
+    } else if (typeof demographics.age === "string" || typeof demographics.age === "number") {
       computedAge = demographics.age;
     }
 
@@ -236,18 +224,21 @@ export async function GET(
             })
           : null,
         age: computedAge,
-        gender: criminal.gender || demographics.gender || "Unspecified",
-        nationality: criminal.nationality || demographics.nationality || "Indian",
+        gender: criminal.gender || (typeof demographics.gender === "string" ? demographics.gender : "Unspecified"),
+        nationality: criminal.nationality || (typeof demographics.nationality === "string" ? demographics.nationality : "Indian"),
         lastKnownLocation: criminal.lastKnownLocation || "Chennai Metropolitan Area",
-        address: criminal.address || demographics.address || "Last known address on remand",
+        address: criminal.address || (typeof demographics.address === "string" ? demographics.address : "Last known address on remand"),
         demographics: {
-          height: demographics.height || "178 cm",
-          weight: demographics.weight || "74 kg",
-          bloodGroup: demographics.bloodGroup || "O+",
-          eyeColor: demographics.eyeColor || "Brown",
-          hairColor: demographics.hairColor || "Black",
-          identifyingMarks: demographics.identifyingMarks || demographics.scarsOrMarks || "None documented",
-          occupation: demographics.occupation || "Unemployed",
+          height: typeof demographics.height === "string" ? demographics.height : "178 cm",
+          weight: typeof demographics.weight === "string" ? demographics.weight : "74 kg",
+          bloodGroup: typeof demographics.bloodGroup === "string" ? demographics.bloodGroup : "O+",
+          eyeColor: typeof demographics.eyeColor === "string" ? demographics.eyeColor : "Brown",
+          hairColor: typeof demographics.hairColor === "string" ? demographics.hairColor : "Black",
+          identifyingMarks:
+            (typeof demographics.identifyingMarks === "string" && demographics.identifyingMarks) ||
+            (typeof demographics.scarsOrMarks === "string" && demographics.scarsOrMarks) ||
+            "None documented",
+          occupation: typeof demographics.occupation === "string" ? demographics.occupation : "Unemployed",
         },
         biometrics: {
           faceEmbeddingEnrolled: Boolean(criminal.biometricEnrolledAt || criminal.faceEmbeddingId),
@@ -332,7 +323,7 @@ export async function GET(
 
     // 7. Render PDF Document into Buffer
     const pdfBuffer = await renderToBuffer(
-      React.createElement(CriminalDossierDocument, { data: dossierData }) as any
+      React.createElement(CriminalDossierDocument, { data: dossierData }) as React.ReactElement<Record<string, unknown>>
     );
 
     // 8. Log statutory audit record in database

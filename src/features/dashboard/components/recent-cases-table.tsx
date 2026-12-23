@@ -235,11 +235,10 @@ export function RecentCasesTable({ cases = [] }: RecentCasesTableProps) {
                 {cases.map((item) => (
                   <motion.div
                     key={item.id}
-                    layout
                     initial={{ opacity: 0, y: -6 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0 }}
-                    transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+                    transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                     className="p-3.5 space-y-2 hover:bg-muted/20 transition-colors"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -322,11 +321,10 @@ export function RecentCasesTable({ cases = [] }: RecentCasesTableProps) {
                     {cases.map((item) => (
                       <motion.tr
                         key={item.id}
-                        layout
-                        initial={{ opacity: 0, y: -8 }}
+                        initial={{ opacity: 0, y: -6 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0 }}
-                        transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                        transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                         className="border-b border-border/40 hover:bg-muted/30 transition-colors"
                       >
                         <TableCell className="w-[115px] sm:w-[125px] pl-5 sm:pl-6 text-xs font-mono font-medium text-foreground/90 shrink-0">

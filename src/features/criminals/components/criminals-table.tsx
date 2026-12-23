@@ -1,10 +1,10 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { motion, AnimatePresence } from "motion/react";
-import { gsap } from "gsap";
 import { cn } from "@/lib/utils";
 import {
   Table,
@@ -73,11 +73,30 @@ import { CriminalStatus, SuspectRole, SuspectCaseStatus } from "@prisma/client";
 import { Modal } from "@/components/ui/modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { CriminalSectionCards, type CriminalMetrics } from "./criminal-section-cards";
-import { OpticalFaceSearchModal } from "./optical-face-search-modal";
-import { CriminalMobileCard } from "./criminal-mobile-card";
-import { CriminalProfileDrawer } from "./criminal-profile-drawer";
-import { CriminalsFilterDrawer } from "./criminals-filter-drawer";
 import { useIsMobile } from "@/hooks/use-mobile";
+
+// Lazy-load secondary modals & mobile drawers so the main catalog hydrates faster
+const OpticalFaceSearchModal = dynamic(
+  () => import("./optical-face-search-modal").then((mod) => mod.OpticalFaceSearchModal),
+  { ssr: false }
+);
+const CriminalProfileDrawer = dynamic(
+  () => import("./criminal-profile-drawer").then((mod) => mod.CriminalProfileDrawer),
+  { ssr: false }
+);
+const CriminalsFilterDrawer = dynamic(
+  () => import("./criminals-filter-drawer").then((mod) => mod.CriminalsFilterDrawer),
+  { ssr: false }
+);
+const CriminalMobileCard = dynamic(
+  () => import("./criminal-mobile-card").then((mod) => mod.CriminalMobileCard),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-32 w-full rounded-xl border border-border/60 bg-card/40 animate-pulse" />
+    ),
+  }
+);
 
 import { type CriminalItem } from "@/features/criminals/types";
 import { getSafeStorageUrl } from "@/lib/storage-url";
@@ -323,6 +342,7 @@ export function CriminalsTable({
 
   const searchParams = useSearchParams();
   const router = useRouter();
+  const [isPendingNav, startNavTransition] = React.useTransition();
 
   const { isGlobalConnected, activeSurveillanceHit, clearSurveillanceHit } = useCriminalDatabaseRealtime({
     onGlobalEvent: (payload) => {
@@ -339,9 +359,13 @@ export function CriminalsTable({
   // Metric card active filter
   const [activeCardFilter, setActiveCardFilter] = React.useState<string | null>(null);
 
-  // Sorting state
-  const [sortKey, setSortKey] = React.useState<"name" | "id" | "dob" | "risk" | "status" | null>(null);
-  const [sortOrder, setSortOrder] = React.useState<"asc" | "desc">("asc");
+  // Sorting state initialized from URL query params (server-backed)
+  const [sortKey, setSortKey] = React.useState<"name" | "id" | "dob" | "risk" | "status" | null>(
+    () => (searchParams?.get("sort") as "name" | "id" | "dob" | "risk" | "status") || null
+  );
+  const [sortOrder, setSortOrder] = React.useState<"asc" | "desc">(
+    () => (searchParams?.get("order") === "desc" ? "desc" : "asc")
+  );
 
   // Bulk Link to Case Modal state
   const [isBulkLinkOpen, setIsBulkLinkOpen] = React.useState(false);
@@ -429,18 +453,10 @@ export function CriminalsTable({
   };
 
 
-  // Synchronize filter changes with URL query string
-  React.useEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams();
-    if (searchTerm.trim()) params.set("q", searchTerm.trim());
-    if (statusFilter) params.set("status", statusFilter);
-    if (riskFilter) params.set("risk", riskFilter);
-    if (categoryFilter) params.set("category", categoryFilter);
-    const qs = params.toString();
-    const newUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
-    window.history.replaceState(null, "", newUrl);
-  }, [searchTerm, statusFilter, riskFilter, categoryFilter]);
+  // Synchronize search, filters, sorting, and pagination with the URL via a 300ms
+  // debounced Next.js App Router transition so queries search the full Postgres dataset.
+  const isFirstUrlSyncRef = React.useRef(true);
+  const lastPushedUrlRef = React.useRef("");
 
   // Selection states (for bulk operations)
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
@@ -471,58 +487,13 @@ export function CriminalsTable({
   const mobileDrawerCriminal =
     allCriminals.find((c) => c.id === (mobileDrawerCriminalId || activeCriminalId)) || activeCriminal;
 
-  // Profile preview visibility state with GSAP animation control
+  // Profile preview visibility state (animated with motion/react instead of GSAP)
   const [showPreview, setShowPreview] = React.useState(true);
-  const [isClosing, setIsClosing] = React.useState(false);
-  const previewContainerRef = React.useRef<HTMLDivElement>(null);
 
-  // Smooth GSAP Entrance transition when preview becomes visible
-  React.useEffect(() => {
-    if (showPreview && previewContainerRef.current) {
-      gsap.killTweensOf(previewContainerRef.current);
-      gsap.fromTo(
-        previewContainerRef.current,
-        {
-          opacity: 0,
-          x: 40,
-          scale: 0.95,
-        },
-        {
-          opacity: 1,
-          x: 0,
-          scale: 1,
-          duration: 0.4,
-          ease: "power3.out",
-          clearProps: "transform,opacity",
-        }
-      );
-    }
-  }, [showPreview]);
-
-  // Smooth GSAP Exit transition when closing preview
   const handleClosePreview = React.useCallback(() => {
-    if (isClosing) return;
-    if (!previewContainerRef.current) {
-      setShowPreview(false);
-      return;
-    }
+    setShowPreview(false);
+  }, []);
 
-    setIsClosing(true);
-    gsap.killTweensOf(previewContainerRef.current);
-    gsap.to(previewContainerRef.current, {
-      opacity: 0,
-      x: 40,
-      scale: 0.95,
-      duration: 0.3,
-      ease: "power3.in",
-      onComplete: () => {
-        setShowPreview(false);
-        setIsClosing(false);
-      },
-    });
-  }, [isClosing]);
-
-  // Smooth GSAP Open handler with mobile drawer fallback
   const handleOpenPreview = React.useCallback((criminalId?: string) => {
     if (criminalId) {
       setActiveCriminalId(criminalId);
@@ -532,10 +503,6 @@ export function CriminalsTable({
       setIsMobileDrawerOpen(true);
       return;
     }
-    if (previewContainerRef.current) {
-      gsap.killTweensOf(previewContainerRef.current);
-    }
-    setIsClosing(false);
     setShowPreview(true);
   }, [isMobile]);
 
@@ -549,12 +516,15 @@ export function CriminalsTable({
     }
   }, [initialPage]);
 
+  // Defer filtering work while typing so input remains immediately responsive
+  const deferredSearchTerm = React.useDeferredValue(searchTerm);
+
   // Filter logic
   const filteredCriminals = React.useMemo(() => {
     return allCriminals.filter((item) => {
       // Search term filter
-      if (searchTerm.trim()) {
-        const query = searchTerm.toLowerCase();
+      if (deferredSearchTerm.trim()) {
+        const query = deferredSearchTerm.toLowerCase();
         const matchesName = `${item.firstName} ${item.lastName}`.toLowerCase().includes(query);
         const matchesId = item.criminalId.toLowerCase().includes(query);
         const matchesAlias = item.alias?.toLowerCase().includes(query);
@@ -607,7 +577,7 @@ export function CriminalsTable({
 
       return true;
     });
-  }, [allCriminals, searchTerm, categoryFilter, riskFilter, statusFilter, activeCardFilter]);
+  }, [allCriminals, deferredSearchTerm, categoryFilter, riskFilter, statusFilter, activeCardFilter]);
 
   // Sort logic
   const sortedCriminals = React.useMemo(() => {
@@ -632,11 +602,43 @@ export function CriminalsTable({
     });
   }, [filteredCriminals, sortKey, sortOrder]);
 
-  // Pagination calculations
-  const totalItems = sortedCriminals.length;
+  // Pagination calculations backed by authoritative server totalCount
+  const isServerPaginated = serverTotalCount !== undefined;
+  const totalItems = isServerPaginated ? serverTotalCount : sortedCriminals.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const startIndex = (currentPage - 1) * pageSize;
-  const currentCriminals = sortedCriminals.slice(startIndex, startIndex + pageSize);
+  const currentCriminals = isServerPaginated
+    ? allCriminals
+    : sortedCriminals.slice(startIndex, startIndex + pageSize);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (isFirstUrlSyncRef.current) {
+      isFirstUrlSyncRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams();
+      if (searchTerm.trim()) params.set("q", searchTerm.trim());
+      if (statusFilter && statusFilter !== "ALL") params.set("status", statusFilter);
+      if (riskFilter && riskFilter !== "ALL") params.set("risk", riskFilter);
+      if (categoryFilter && categoryFilter !== "ALL") params.set("category", categoryFilter);
+      if (sortKey) {
+        params.set("sort", sortKey);
+        params.set("order", sortOrder);
+      }
+      if (currentPage > 1) params.set("page", String(currentPage));
+      if (pageSize !== 10) params.set("pageSize", String(pageSize));
+      const qs = params.toString();
+      const targetUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+      if (targetUrl === lastPushedUrlRef.current) return;
+      lastPushedUrlRef.current = targetUrl;
+      startNavTransition(() => {
+        router.replace(targetUrl, { scroll: false });
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm, statusFilter, riskFilter, categoryFilter, sortKey, sortOrder, currentPage, pageSize, router]);
 
   // Selection handlers
   const isAllSelected =
@@ -1405,7 +1407,13 @@ export function CriminalsTable({
           </div>
         ) : (
           /* Table Container with border-2 */
-          <div className="rounded-xl border-2 border-border bg-card/40 overflow-hidden shadow-xs [&>div]:overflow-x-auto [&>div]:scrollbar-none [&>div::-webkit-scrollbar]:hidden">
+          <div
+            aria-busy={isPendingNav}
+            className={cn(
+              "rounded-xl border-2 border-border bg-card/40 overflow-hidden shadow-xs [&>div]:overflow-x-auto [&>div]:scrollbar-none [&>div::-webkit-scrollbar]:hidden transition-opacity duration-150",
+              isPendingNav && "opacity-65"
+            )}
+          >
             <Table>
               <TableHeader className="bg-card/70 border-b-2 border-border/60">
                 <TableRow className="hover:bg-transparent">
@@ -1706,18 +1714,24 @@ export function CriminalsTable({
         )}
       </div>
 
-      {/* Right Column: Criminal Profile Preview (fixed optimal width) with GSAP transition (Desktop Only) */}
-      {showPreview && activeCriminal && (
-        <div
-          ref={previewContainerRef}
-          className="hidden xl:block w-full xl:w-95 2xl:w-100 xl:sticky xl:top-6 min-w-0 will-change-[transform,opacity]"
-        >
-          <CriminalProfilePreview
-            criminal={activeCriminal}
-            onClose={handleClosePreview}
-          />
-        </div>
-      )}
+      {/* Right Column: Criminal Profile Preview (fixed optimal width) (Desktop Only) */}
+      <AnimatePresence>
+        {showPreview && activeCriminal && (
+          <motion.div
+            key="criminal-profile-preview-panel"
+            initial={{ opacity: 0, x: 24, scale: 0.97 }}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={{ opacity: 0, x: 24, scale: 0.97 }}
+            transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+            className="hidden xl:block w-full xl:w-95 2xl:w-100 xl:sticky xl:top-6 min-w-0"
+          >
+            <CriminalProfilePreview
+              criminal={activeCriminal}
+              onClose={handleClosePreview}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Floating Bulk Operations Bar */}
       <AnimatePresence>
@@ -2261,25 +2275,6 @@ function CriminalProfilePreview({
   criminal,
   onClose,
 }: CriminalProfilePreviewProps) {
-  const cardContentRef = React.useRef<HTMLDivElement>(null);
-
-  // GSAP smooth punch-in when active criminal changes
-  React.useEffect(() => {
-    if (cardContentRef.current) {
-      gsap.fromTo(
-        cardContentRef.current,
-        { opacity: 0.4, y: 8, scale: 0.99 },
-        {
-          opacity: 1,
-          y: 0,
-          scale: 1,
-          duration: 0.28,
-          ease: "power2.out",
-          clearProps: "opacity,transform",
-        }
-      );
-    }
-  }, [criminal.id]);
 
   // Risk level badge for top of card
   const renderRiskTag = (riskLevel: CriminalItem["riskLevel"]) => {
@@ -2342,9 +2337,12 @@ function CriminalProfilePreview({
 
   return (
     <div className="rounded-xl border-2 border-border bg-card/40 p-4 sm:p-5 shadow-xs overflow-hidden w-full max-w-100 2xl:max-w-105 mx-auto xl:max-w-none">
-      <div
-        ref={cardContentRef}
-        className="w-full flex flex-col gap-4 will-change-[transform,opacity]"
+      <motion.div
+        key={criminal.id}
+        initial={{ opacity: 0.45, y: 6, scale: 0.99 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+        className="w-full flex flex-col gap-4"
       >
         {/* Top: Name + Risk Badge + Close Button */}
             <div className="flex items-start justify-between gap-2">
@@ -2570,7 +2568,7 @@ function CriminalProfilePreview({
               </div>
 
             </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

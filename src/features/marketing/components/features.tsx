@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import Image from 'next/image'
 import { motion, useReducedMotion, type Variants } from 'motion/react'
 import { cn } from '@/lib/utils'
 
@@ -175,10 +176,12 @@ export function Feature02({
         vs.image,
       )}
     >
-      <img
+      <Image
         src={image}
         alt={imageAlt}
-        decoding="async"
+        width={640}
+        height={800}
+        sizes="(max-width: 860px) 100vw, 384px"
         className="aspect-[4/5] w-full object-cover"
       />
       {/* Gradient overlays to blend all edges into the background */}

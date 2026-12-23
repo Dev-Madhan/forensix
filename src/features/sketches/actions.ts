@@ -1,12 +1,15 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/cache-tags";
+import { getServerSession } from "@/lib/session";
 import { searchSuspectsByVector, executeNeonQuery, FormattedSuspectCandidate } from "@/lib/neon-pgvector";
 import { tigris, TIGRIS_BUCKET } from "@/lib/tigris";
-import { PutObjectCommand } from "@aws-sdk/client-s3";
-import { auth } from "@/lib/auth";
-import { headers } from "next/headers";
+import { persistDerivativesForUpload } from "@/lib/tigris-derivatives";
+import { decodeAndValidateDataUri } from "@/lib/image-validation";
+import { extractTigrisStorageKey } from "@/lib/storage-url";
+import { PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import crypto from "crypto";
 import { broadcastForensicEvent } from "@/lib/forensic-events";
 
@@ -173,7 +176,15 @@ export async function getStudioInitialData(targetCaseIdentifier?: string): Promi
   } catch (error) {
     console.warn("Prisma query failed for studio initial data; querying Neon directly:", error);
     try {
-      const neonCriminals = await executeNeonQuery<any>(
+      const neonCriminals = await executeNeonQuery<{
+        id: string;
+        criminalId: string | null;
+        firstName: string;
+        lastName: string;
+        alias: string | null;
+        mugshotUrl: string | null;
+        status: string;
+      }>(
         `SELECT id, "criminalId", "firstName", "lastName", alias, "mugshotUrl", status FROM "Criminal" ORDER BY "createdAt" DESC LIMIT 25;`
       );
       const fallbackCriminals: StudioCriminalOption[] = neonCriminals.map((c) => ({
@@ -223,11 +234,21 @@ export async function attachSketchToCase(data: {
   description?: string;
 }) {
   try {
+    const session = await getServerSession();
+    if (!session?.user) {
+      return { error: "Unauthorized: Active session required." };
+    }
+    if (!data.imageUrl || data.imageUrl.startsWith("data:")) {
+      return { error: "Inline Base64 image payloads cannot be stored directly in the database. Use saveSketchToVault." };
+    }
+
+    const normalizedRef = extractTigrisStorageKey(data.imageUrl) || data.imageUrl;
+
     const sketch = await prisma.sketch.create({
       data: {
         caseId: data.caseId,
         witnessId: data.witnessId || null,
-        imageUrl: data.imageUrl,
+        imageUrl: normalizedRef,
         description: data.description || "Synthesized AI Forensic Composite Sketch",
       },
     });
@@ -238,10 +259,11 @@ export async function attachSketchToCase(data: {
           action: "SKETCH_GENERATED",
           entityType: "Sketch",
           entityId: sketch.id,
+          userId: session.user.id,
           details: {
             caseId: data.caseId,
             witnessId: data.witnessId,
-            imageUrl: data.imageUrl,
+            storageRef: normalizedRef,
           },
         },
       });
@@ -258,7 +280,9 @@ export async function attachSketchToCase(data: {
         type: "SKETCH_GENERATED",
         data: {
           id: sketch.id,
-          imageUrl: sketch.imageUrl,
+          imageUrl: normalizedRef.startsWith("/") || normalizedRef.startsWith("http")
+            ? normalizedRef
+            : `/api/storage?key=${encodeURIComponent(normalizedRef)}`,
           title: sketch.description || "Forensic Composite Sketch",
           prompt: sketch.description,
           caseId: sketch.caseId,
@@ -272,6 +296,8 @@ export async function attachSketchToCase(data: {
       console.warn("Broadcast sketch attach notice:", evErr);
     }
 
+    revalidateTag(CACHE_TAGS.SKETCHES, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath("/sketch");
     revalidatePath("/dashboard");
     revalidatePath(`/cases/${data.caseId}`);
@@ -289,6 +315,11 @@ export async function saveRecognitionMatch(data: {
   status?: "PENDING" | "CONFIRMED" | "REJECTED";
 }) {
   try {
+    const session = await getServerSession();
+    if (!session?.user) {
+      return { error: "Unauthorized: Active session required." };
+    }
+
     const criminal = await prisma.criminal.findFirst({
       where: {
         OR: [
@@ -401,27 +432,21 @@ export async function saveSketchToVault(data: {
   imageDataUrl: string;
   description?: string;
   promptUsed?: string;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
 }): Promise<{
   success: boolean;
-  sketch?: any;
+  sketch?: { id: string; description: string | null; [key: string]: unknown };
   evidenceId?: string;
   fileUrl?: string;
   caseNumber?: string;
   error?: string;
 }> {
   try {
-    let sessionUser = "System Investigator";
-    try {
-      const session = await auth.api.getSession({
-        headers: await headers(),
-      });
-      if (session?.user?.name) {
-        sessionUser = session.user.name;
-      }
-    } catch {
-      // Session fallback
+    const session = await getServerSession();
+    if (!session?.user) {
+      return { success: false, error: "Unauthorized: Active investigator session required to save sketches." };
     }
+    const sessionUserId = session.user.id;
 
     if (!data.caseId) {
       return { success: false, error: "Case ID is required to save sketch to case vault." };
@@ -444,34 +469,36 @@ export async function saveSketchToVault(data: {
     }
 
     const realCaseId = targetCase.id;
-
-    // Decode base64 or SVG
-    let buffer: Buffer;
+    const sketchId = crypto.randomUUID();
+    let storageKey = "";
+    let persistedRef = "";
+    let authorizedUrl = "";
     let mimeType = "image/png";
     let ext = "png";
+    let fileSize = 0;
+    let sha256Hash = "";
 
-    if (data.imageDataUrl.startsWith("data:image/svg+xml;base64,")) {
-      buffer = Buffer.from(data.imageDataUrl.replace("data:image/svg+xml;base64,", ""), "base64");
-      mimeType = "image/svg+xml";
-      ext = "svg";
+    // Case 1: Existing private Tigris reference (/api/storage?key=..., Tigris URL, or raw storage key)
+    const existingTigrisKey = extractTigrisStorageKey(data.imageDataUrl);
+    if (existingTigrisKey && !data.imageDataUrl.startsWith("data:")) {
+      const head = await tigris.send(
+        new HeadObjectCommand({ Bucket: TIGRIS_BUCKET, Key: existingTigrisKey })
+      );
+      if (!head.ContentLength || head.ContentLength <= 0) {
+        return { success: false, error: "Referenced Tigris sketch object is empty or missing." };
+      }
+      storageKey = existingTigrisKey;
+      persistedRef = existingTigrisKey;
+      authorizedUrl = `/api/storage?key=${encodeURIComponent(existingTigrisKey)}`;
+      mimeType = (head.ContentType || "image/png").toLowerCase();
+      ext = storageKey.split(".").pop() || "png";
+      fileSize = head.ContentLength;
+      sha256Hash = head.Metadata?.sha256 || crypto.createHash("sha256").update(existingTigrisKey + (head.ETag || "")).digest("hex");
     } else if (
-      data.imageDataUrl.startsWith("data:image/svg+xml;utf8,") ||
-      data.imageDataUrl.startsWith("data:image/svg+xml,")
+      (data.imageDataUrl.startsWith("http://") || data.imageDataUrl.startsWith("https://")) &&
+      !data.imageDataUrl.includes("tigris.dev")
     ) {
-      const svgText = decodeURIComponent(data.imageDataUrl.replace(/^data:image\/svg\+xml(;utf8)?,/, ""));
-      buffer = Buffer.from(svgText, "utf-8");
-      mimeType = "image/svg+xml";
-      ext = "svg";
-    } else if (data.imageDataUrl.startsWith("data:image/png;base64,")) {
-      buffer = Buffer.from(data.imageDataUrl.replace("data:image/png;base64,", ""), "base64");
-      mimeType = "image/png";
-      ext = "png";
-    } else if (data.imageDataUrl.startsWith("data:image/jpeg;base64,")) {
-      buffer = Buffer.from(data.imageDataUrl.replace("data:image/jpeg;base64,", ""), "base64");
-      mimeType = "image/jpeg";
-      ext = "jpg";
-    } else if (data.imageDataUrl.startsWith("http://") || data.imageDataUrl.startsWith("https://")) {
-      // Direct remote URL
+      // Case 2: External non-Tigris URL
       const sketch = await prisma.sketch.create({
         data: {
           caseId: realCaseId,
@@ -500,6 +527,8 @@ export async function saveSketchToVault(data: {
         console.warn("Broadcast remote sketch event notice:", evErr);
       }
 
+      revalidateTag(CACHE_TAGS.SKETCHES, { expire: 0 });
+      revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
       revalidatePath("/sketch");
       revalidatePath("/dashboard");
       revalidatePath(`/cases/${realCaseId}`);
@@ -511,38 +540,48 @@ export async function saveSketchToVault(data: {
         caseNumber: targetCase.caseNumber,
       };
     } else {
-      const base64Data = data.imageDataUrl.replace(/^data:image\/\w+;base64,/, "");
-      buffer = Buffer.from(base64Data, "base64");
-    }
+      // Case 3: Inline Base64/SVG data URI — validate, upload to private Tigris, verify, never store Base64 in DB
+      const validated = decodeAndValidateDataUri(data.imageDataUrl);
+      mimeType = validated.mimeType;
+      ext = validated.ext;
+      fileSize = validated.size;
+      sha256Hash = crypto.createHash("sha256").update(validated.buffer).digest("hex");
+      storageKey = `sketches/${realCaseId}/${sketchId}.${ext}`;
 
-    // Cryptographic SHA-256 Checksum
-    const sha256Hash = crypto.createHash("sha256").update(buffer).digest("hex");
-    const sketchId = crypto.randomUUID();
-    const storageKey = `cases/${realCaseId}/sketches/${sketchId}.${ext}`;
-
-    // Stream binary buffer to Tigris S3
-    let fileUrl = data.imageDataUrl;
-    try {
-      await tigris.send(
+      const putRes = await tigris.send(
         new PutObjectCommand({
           Bucket: TIGRIS_BUCKET,
           Key: storageKey,
-          Body: buffer,
-          ContentType: mimeType,
+          Body: validated.buffer,
+          ContentType: validated.mimeType,
+          Metadata: { sha256: sha256Hash, "case-id": realCaseId, "sketch-id": sketchId },
         })
       );
-      fileUrl = `https://fly.storage.tigris.dev/${TIGRIS_BUCKET}/${storageKey}`;
-    } catch (uploadError) {
-      console.warn("Tigris S3 sketch streaming notice (fallback to data URL):", uploadError);
+      const headVerify = await tigris.send(
+        new HeadObjectCommand({ Bucket: TIGRIS_BUCKET, Key: storageKey })
+      );
+      if (!headVerify.ContentLength || headVerify.ContentLength !== validated.size) {
+        return { success: false, error: "Uploaded sketch integrity check failed in Tigris storage." };
+      }
+
+      void persistDerivativesForUpload({
+        sourceKey: storageKey,
+        sourceBuffer: validated.buffer,
+        mimeType: validated.mimeType,
+        versionHint: putRes.ETag || headVerify.ETag,
+      });
+
+      persistedRef = storageKey;
+      authorizedUrl = `/api/storage?key=${encodeURIComponent(storageKey)}`;
     }
 
-    // 1. Insert permanent Sketch entity
+    // 1. Insert permanent Sketch entity (stores compact Tigris storage key only)
     const sketch = await prisma.sketch.create({
       data: {
         id: sketchId,
         caseId: realCaseId,
         witnessId: data.witnessId || null,
-        imageUrl: fileUrl,
+        imageUrl: persistedRef,
         description: data.description || `AI Forensic Composite Sketch (${targetCase.caseNumber})`,
       },
     });
@@ -552,7 +591,7 @@ export async function saveSketchToVault(data: {
         type: "SKETCH_GENERATED",
         data: {
           id: sketch.id,
-          imageUrl: sketch.imageUrl,
+          imageUrl: authorizedUrl,
           title: sketch.description || "Forensic Composite Sketch",
           prompt: data.promptUsed,
           caseId: sketch.caseId,
@@ -566,7 +605,7 @@ export async function saveSketchToVault(data: {
       console.warn("Broadcast sketch event notice:", evErr);
     }
 
-    // 2. Dual-catalog into Case Evidence so it immediately appears in Case Intelligence Evidence gallery
+    // 2. Dual-catalog into Case Evidence using authorized route reference (never public bucket URL or Base64)
     let evidenceId: string | undefined;
     try {
       const evidence = await prisma.evidence.create({
@@ -582,17 +621,17 @@ export async function saveSketchToVault(data: {
           fileName: `composite_sketch_${sketchId.slice(0, 8)}.${ext}`,
           storageKey,
           mimeType,
-          fileSize: buffer.length,
+          fileSize,
           sha256Hash,
-          fileUrl,
+          fileUrl: authorizedUrl,
           metadata: {
             sketchId: sketch.id,
             isAiCompositeSketch: true,
-            engine: data.metadata?.engine || "Forensix-SD15-Procedural",
-            confidenceScore: data.metadata?.confidenceScore || 96.4,
+            engine: String(data.metadata?.engine || "Forensix-SD15-Procedural"),
+            confidenceScore: Number(data.metadata?.confidenceScore || 96.4),
             promptUsed: data.promptUsed,
           },
-          uploadedBy: sessionUser,
+          uploadedBy: sessionUserId,
         },
       });
       evidenceId = evidence.id;
@@ -607,11 +646,12 @@ export async function saveSketchToVault(data: {
           action: "SKETCH_PERSISTED_TO_VAULT",
           entityType: "Sketch",
           entityId: sketch.id,
+          userId: sessionUserId,
           details: {
             caseId: realCaseId,
             caseNumber: targetCase.caseNumber,
             evidenceId,
-            fileUrl,
+            storageKey,
             sha256Hash,
             witnessId: data.witnessId,
           },
@@ -622,6 +662,9 @@ export async function saveSketchToVault(data: {
     }
 
     try {
+      revalidateTag(CACHE_TAGS.SKETCHES, { expire: 0 });
+      revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
+      revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
       revalidatePath("/sketch");
       revalidatePath("/dashboard");
       revalidatePath(`/cases/${targetCase.caseNumber}`);
@@ -638,7 +681,7 @@ export async function saveSketchToVault(data: {
       success: true,
       sketch,
       evidenceId,
-      fileUrl,
+      fileUrl: authorizedUrl,
       caseNumber: targetCase.caseNumber,
     };
   } catch (error: unknown) {
@@ -652,10 +695,20 @@ export async function saveSketchToVault(data: {
 
 export async function clearRecentSketches() {
   try {
+    const session = await getServerSession();
+    if (!session?.user) {
+      return { success: false, error: "Unauthorized" };
+    }
+    if ((session.user as { role?: string }).role !== "ADMIN") {
+      return { success: false, error: "Forbidden: ADMIN role required." };
+    }
+
     await Promise.all([
       prisma.sketch.deleteMany().catch(() => {}),
       prisma.generationJob.deleteMany().catch(() => {}),
     ]);
+    revalidateTag(CACHE_TAGS.SKETCHES, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
 
     try {
       broadcastForensicEvent({
@@ -674,9 +727,9 @@ export async function clearRecentSketches() {
     revalidatePath("/dashboard");
     revalidatePath("/sketch");
     return { success: true };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error clearing sketches:", err);
-    return { success: false, error: err?.message };
+    return { success: false, error: err instanceof Error ? err.message : "Failed to clear sketches." };
   }
 }
 

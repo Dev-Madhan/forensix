@@ -1,22 +1,65 @@
+import { unstable_cache } from "next/cache";
 import { prisma, withDbRetry } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
-import { headers } from "next/headers";
+import { getServerSession } from "@/lib/session";
+import { CACHE_TAGS } from "@/lib/cache-tags";
 import { CaseStatus, CasePriority, Prisma } from "@prisma/client";
 
-export async function getCases(filters?: { status?: CaseStatus; priority?: CasePriority; search?: string }) {
-  let session = null;
-  try {
-    session = await withDbRetry(
-      async () =>
-        await auth.api.getSession({
-          headers: await headers(),
-        }),
-      2,
-      600
-    );
-  } catch (err) {
-    console.warn("Session check in getCases warning:", err);
+export interface CaseMetrics {
+  total: number;
+  open: number;
+  underInvestigation: number;
+  resolved: number;
+}
+
+interface RawCaseMetricsRow {
+  total: number;
+  open_cnt: number;
+  investigating_cnt: number;
+  resolved_cnt: number;
+}
+
+/**
+ * Single-pass conditional aggregate for case metrics (replaces 4 separate COUNT(*) queries).
+ * Cached for 30s and invalidated immediately on case mutations.
+ */
+const fetchCaseMetricsCached = unstable_cache(
+  async (): Promise<CaseMetrics> => {
+    try {
+      const rows = await withDbRetry(() =>
+        prisma.$queryRaw<RawCaseMetricsRow[]>`
+          SELECT
+            COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE "status" = 'OPEN')::int AS open_cnt,
+            COUNT(*) FILTER (WHERE "status" = 'UNDER_INVESTIGATION')::int AS investigating_cnt,
+            COUNT(*) FILTER (WHERE "status" IN ('CLOSED', 'ARCHIVED'))::int AS resolved_cnt
+          FROM "Case"
+        `
+      );
+      const r = rows[0];
+      return {
+        total: r?.total ?? 0,
+        open: r?.open_cnt ?? 0,
+        underInvestigation: r?.investigating_cnt ?? 0,
+        resolved: r?.resolved_cnt ?? 0,
+      };
+    } catch (error) {
+      console.error("Failed to query case metrics from database:", error);
+      return { total: 0, open: 0, underInvestigation: 0, resolved: 0 };
+    }
+  },
+  ["case-metrics-v1"],
+  {
+    revalidate: 30,
+    tags: [CACHE_TAGS.CASES, CACHE_TAGS.DASHBOARD],
   }
+);
+
+export async function getCaseMetrics(): Promise<CaseMetrics> {
+  return fetchCaseMetricsCached();
+}
+
+export async function getCases(filters?: { status?: CaseStatus; priority?: CasePriority; search?: string }) {
+  await getServerSession();
 
   const whereClause: Prisma.CaseWhereInput = {};
 
@@ -39,7 +82,16 @@ export async function getCases(filters?: { status?: CaseStatus; priority?: CaseP
     return await prisma.case.findMany({
       where: whereClause,
       orderBy: { createdAt: "desc" },
-      include: {
+      select: {
+        id: true,
+        caseNumber: true,
+        title: true,
+        description: true,
+        status: true,
+        priority: true,
+        assignedToId: true,
+        createdAt: true,
+        updatedAt: true,
         assignedTo: {
           select: {
             id: true,
@@ -53,19 +105,7 @@ export async function getCases(filters?: { status?: CaseStatus; priority?: CaseP
 }
 
 export async function getCaseById(caseId: string) {
-  let session = null;
-  try {
-    session = await withDbRetry(
-      async () =>
-        await auth.api.getSession({
-          headers: await headers(),
-        }),
-      2,
-      600
-    );
-  } catch (err) {
-    console.warn("Session check in getCaseById warning:", err);
-  }
+  await getServerSession();
 
   const caseData = await withDbRetry(async () => {
     return await prisma.case.findUnique({
@@ -105,7 +145,25 @@ export async function getCaseSuspects(caseNumberOrId: string) {
           },
         },
         include: {
-          criminal: true,
+          criminal: {
+            select: {
+              id: true,
+              criminalId: true,
+              firstName: true,
+              lastName: true,
+              alias: true,
+              status: true,
+              riskLevel: true,
+              mugshotUrl: true,
+              dateOfBirth: true,
+              gender: true,
+              nationality: true,
+              address: true,
+              lastKnownLocation: true,
+              demographics: true,
+              description: true,
+            },
+          },
           assignedOfficer: {
             select: {
               id: true,
@@ -123,4 +181,3 @@ export async function getCaseSuspects(caseNumberOrId: string) {
     return [];
   }
 }
-

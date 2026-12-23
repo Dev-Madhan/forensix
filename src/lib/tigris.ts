@@ -5,7 +5,9 @@ const endpoint = (
   process.env.AWS_ENDPOINT_URL_S3 ||
   process.env.AWS_ENDPOINT_URL ||
   "https://fly.storage.tigris.dev"
-).trim().replace(/\/+$/, "");
+)
+  .trim()
+  .replace(/\/+$/, "");
 
 const accessKeyId = (
   process.env.TIGRIS_ACCESS_KEY_ID ||
@@ -24,16 +26,25 @@ export const TIGRIS_BUCKET = (
   "forensix-evidence"
 ).trim();
 
-export const tigris = new S3Client({
-  region: process.env.AWS_REGION || "auto",
-  endpoint,
-  forcePathStyle: true,
-  credentials:
-    accessKeyId && secretAccessKey
-      ? {
-          accessKeyId,
-          secretAccessKey,
-        }
-      : undefined,
-});
+const globalForTigris = globalThis as unknown as {
+  tigrisClient: S3Client | undefined;
+};
 
+export const tigris =
+  globalForTigris.tigrisClient ??
+  new S3Client({
+    region: process.env.AWS_REGION || "auto",
+    endpoint,
+    forcePathStyle: true,
+    maxAttempts: 2,
+    credentials:
+      accessKeyId && secretAccessKey
+        ? {
+            accessKeyId,
+            secretAccessKey,
+          }
+        : undefined,
+  });
+
+// Reuse S3Client and its underlying HTTP keep-alive socket pool across HMR and warm invocations
+globalForTigris.tigrisClient = tigris;

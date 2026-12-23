@@ -60,6 +60,9 @@ export function useDashboardRealtime(options: UseDashboardRealtimeOptions = {}) 
   React.useEffect(() => {
     let mounted = true;
 
+    // Track SSE health so fallback polling only runs when the real-time stream is disconnected
+    let sseConnected = false;
+
     function connect() {
       if (!mounted) return;
 
@@ -69,6 +72,7 @@ export function useDashboardRealtime(options: UseDashboardRealtimeOptions = {}) 
 
         es.onopen = () => {
           if (!mounted) return;
+          sseConnected = true;
           setIsConnected(true);
         };
 
@@ -199,10 +203,11 @@ export function useDashboardRealtime(options: UseDashboardRealtimeOptions = {}) 
 
         es.onerror = () => {
           if (!mounted) return;
+          sseConnected = false;
           setIsConnected(false);
           es.close();
-          // Attempt reconnection after 3 seconds
-          reconnectTimeoutRef.current = setTimeout(connect, 3000);
+          // Attempt reconnection after 5 seconds
+          reconnectTimeoutRef.current = setTimeout(connect, 5000);
         };
       } catch (err) {
         console.warn("EventSource connection error:", err);
@@ -257,13 +262,12 @@ export function useDashboardRealtime(options: UseDashboardRealtimeOptions = {}) 
       window.addEventListener("storage", handleStorageEvent);
     }
 
-    // ── Continuous Background Sync (Every 6 seconds + Tab Focus) ──
+    // ── Degraded Fallback Sync (only when SSE is disconnected & tab is visible) ──
     async function syncSketches() {
-      if (!mounted) return;
+      if (!mounted || sseConnected || document.visibilityState !== "visible") return;
       try {
         const res = await fetch("/api/dashboard/sketches", {
           cache: "no-store",
-          headers: { "Cache-Control": "no-cache" },
         });
         if (res.ok) {
           const data = await res.json();
@@ -276,7 +280,7 @@ export function useDashboardRealtime(options: UseDashboardRealtimeOptions = {}) 
       }
     }
 
-    const syncInterval = setInterval(syncSketches, 6000);
+    const syncInterval = setInterval(syncSketches, 30000);
 
     const handleFocus = () => {
       if (document.visibilityState === "visible") {

@@ -4,9 +4,11 @@ import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { tigris, TIGRIS_BUCKET } from "@/lib/tigris";
+import { persistDerivativesForUpload } from "@/lib/tigris-derivatives";
 import { PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import crypto from "crypto";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/cache-tags";
 import { tigrisEvidenceValidator, getFileCategory } from "@/lib/evidence-upload-config";
 
 export async function uploadEvidence(formData: FormData) {
@@ -125,8 +127,8 @@ export async function uploadEvidence(formData: FormData) {
     const detectedCategory = categoryInput && categoryInput !== "UNKNOWN" ? categoryInput : getFileCategory(file);
     const title = titleInput || file.name || "Evidence Item";
 
-    // Upload binary stream to Tigris Object Storage
-    await tigris.send(
+    // Upload binary stream to Tigris Object Storage (original file untouched)
+    const putRes = await tigris.send(
       new PutObjectCommand({
         Bucket: TIGRIS_BUCKET,
         Key: storageKey,
@@ -134,6 +136,14 @@ export async function uploadEvidence(formData: FormData) {
         ContentType: mimeType,
       })
     );
+
+    // Best-effort non-blocking persistent WebP preview derivative generation keyed by S3 ETag
+    void persistDerivativesForUpload({
+      sourceKey: storageKey,
+      sourceBuffer: buffer,
+      mimeType,
+      versionHint: putRes.ETag,
+    });
 
     const fileUrl = `https://fly.storage.tigris.dev/${TIGRIS_BUCKET}/${storageKey}`;
 
@@ -181,7 +191,9 @@ export async function uploadEvidence(formData: FormData) {
       console.warn("Audit log creation skipped:", auditErr);
     }
 
-    // Revalidate routes
+    // Revalidate routes and cache tags
+    revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath(`/cases/${targetCase.caseNumber}`);
     revalidatePath(`/case-details/${targetCase.caseNumber}`);
     revalidatePath(`/dashboard/cases/${targetCase.id}`);
@@ -262,6 +274,8 @@ export async function deleteEvidence(evidenceId: string, caseId: string) {
     }
 
     const targetCaseNumber = evidence.case?.caseNumber;
+    revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath(`/cases/${evidence.caseId}`);
     revalidatePath(`/case-details/${evidence.caseId}`);
     revalidatePath(`/dashboard/cases/${evidence.caseId}`);
@@ -320,6 +334,8 @@ export async function updateEvidenceStatus(
     }
 
     const targetCaseNumber = updated.case?.caseNumber;
+    revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath(`/cases/${caseId}`);
     revalidatePath(`/case-details/${caseId}`);
     revalidatePath(`/dashboard/cases/${caseId}`);

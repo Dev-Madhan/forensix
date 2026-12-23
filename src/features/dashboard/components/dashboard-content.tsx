@@ -1,34 +1,57 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import { motion } from "motion/react";
 import { DashboardHeader } from "@/features/dashboard/components/dashboard-header";
 import { SectionCards } from "@/features/dashboard/components/section-cards";
-import { ChartAreaInteractive } from "@/features/dashboard/components/chart-area-interactive";
 import { RecentCasesTable, type CaseItem } from "@/features/dashboard/components/recent-cases-table";
 import { RecentSketches, type SketchItem } from "@/features/dashboard/components/recent-sketches";
 import { useDashboardRealtime } from "@/features/dashboard/hooks/use-dashboard-realtime";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { DashboardMetrics, ActivityChartPoint } from "@/features/dashboard/queries";
+
+// Lazy-load Recharts (~386 KB) so the dashboard shell, KPIs, and recent cases hydrate immediately
+const ChartAreaInteractive = dynamic(
+  () =>
+    import("@/features/dashboard/components/chart-area-interactive").then(
+      (mod) => mod.ChartAreaInteractive
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="rounded-xl border border-border/70 bg-card/75 p-4 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-2">
+            <Skeleton className="h-5 w-44" />
+            <Skeleton className="h-3.5 w-72 max-w-full" />
+          </div>
+          <Skeleton className="h-8 w-44 rounded-lg" />
+        </div>
+        <Skeleton className="h-[210px] sm:h-[260px] w-full rounded-lg" />
+      </div>
+    ),
+  }
+);
 
 const containerVariants = {
   hidden: { opacity: 0 },
   visible: {
     opacity: 1,
     transition: {
-      staggerChildren: 0.08,
-      delayChildren: 0.04,
+      staggerChildren: 0.06,
+      delayChildren: 0.02,
     },
   },
 };
 
 const itemVariants = {
-  hidden: { opacity: 0, y: 14, filter: "blur(3px)" },
+  hidden: { opacity: 0, y: 12 },
   visible: {
     opacity: 1,
     y: 0,
-    filter: "blur(0px)",
     transition: {
-      duration: 0.45,
+      duration: 0.35,
       ease: [0.16, 1, 0.3, 1] as const,
     },
   },
@@ -49,29 +72,34 @@ export function DashboardContent({
   recentSketches = [],
   chartData = [],
 }: DashboardContentProps) {
+  const [prevMetrics, setPrevMetrics] = React.useState(metrics);
   const [currentMetrics, setCurrentMetrics] = React.useState<DashboardMetrics | undefined>(metrics);
+  if (metrics !== prevMetrics) {
+    setPrevMetrics(metrics);
+    setCurrentMetrics(metrics);
+  }
+
+  const [prevCases, setPrevCases] = React.useState(recentCases);
   const [currentCases, setCurrentCases] = React.useState<CaseItem[]>(recentCases);
-  const [currentSketches, setCurrentSketches] = React.useState<SketchItem[]>(recentSketches);
-  const [currentChartData, setCurrentChartData] = React.useState<ActivityChartPoint[]>(chartData);
-
-  // Sync state if server props change
-  React.useEffect(() => {
-    if (metrics) setCurrentMetrics(metrics);
-  }, [metrics]);
-
-  React.useEffect(() => {
+  if (recentCases !== prevCases) {
+    setPrevCases(recentCases);
     setCurrentCases(recentCases);
-  }, [recentCases]);
+  }
 
-  React.useEffect(() => {
+  const [prevSketches, setPrevSketches] = React.useState(recentSketches);
+  const [currentSketches, setCurrentSketches] = React.useState<SketchItem[]>(recentSketches);
+  if (recentSketches !== prevSketches) {
+    setPrevSketches(recentSketches);
     setCurrentSketches(recentSketches);
-  }, [recentSketches]);
+  }
 
-  React.useEffect(() => {
+  const [prevChartData, setPrevChartData] = React.useState(chartData);
+  const [currentChartData, setCurrentChartData] = React.useState<ActivityChartPoint[]>(chartData);
+  if (chartData !== prevChartData) {
+    setPrevChartData(chartData);
     setCurrentChartData(chartData);
-  }, [chartData]);
+  }
 
-  // Connect to live unified forensic SSE stream
   const { isConnected } = useDashboardRealtime({
     onCaseCreated: (newCase) => {
       setCurrentCases((prev) => [newCase, ...prev.filter((c) => c.id !== newCase.id)].slice(0, 6));
@@ -84,7 +112,6 @@ export function DashboardContent({
           : undefined
       );
 
-      // Increment today's cases on chart
       const todayStr = new Date().toISOString().slice(0, 10);
       setCurrentChartData((prev) => {
         const found = prev.some((p) => p.date === todayStr);
@@ -150,7 +177,6 @@ export function DashboardContent({
           : undefined
       );
 
-      // Increment today's sketches on chart
       const todayStr = new Date().toISOString().slice(0, 10);
       setCurrentChartData((prev) => {
         const found = prev.some((p) => p.date === todayStr);
@@ -185,7 +211,6 @@ export function DashboardContent({
           : undefined
       );
 
-      // Increment today's searches/hits on chart
       const todayStr = new Date().toISOString().slice(0, 10);
       setCurrentChartData((prev) => {
         const found = prev.some((p) => p.date === todayStr);
@@ -199,36 +224,24 @@ export function DashboardContent({
 
   return (
     <motion.div
-      layout
       variants={containerVariants}
       initial="hidden"
       animate="visible"
-      transition={{ layout: { duration: 0.45, ease: [0.16, 1, 0.3, 1] } }}
       className="flex flex-col gap-4 py-4 md:gap-6 md:py-6"
     >
       {/* 1. Header (Welcome text, SSE connection status pill & Date Range Picker) */}
-      <motion.div
-        layout
-        variants={itemVariants}
-        transition={{ layout: { duration: 0.45, ease: [0.16, 1, 0.3, 1] } }}
-      >
+      <motion.div variants={itemVariants}>
         <DashboardHeader initialUserName={userName} isConnected={isConnected} />
       </motion.div>
 
       {/* 2. Metric Cards */}
-      <motion.div
-        layout
-        variants={itemVariants}
-        transition={{ layout: { duration: 0.45, ease: [0.16, 1, 0.3, 1] } }}
-      >
+      <motion.div variants={itemVariants}>
         <SectionCards metrics={currentMetrics} />
       </motion.div>
 
-      {/* 3. Dynamic Area Chart */}
+      {/* 3. Dynamic Area Chart (lazy-loaded Recharts chunk) */}
       <motion.div
-        layout
         variants={itemVariants}
-        transition={{ layout: { duration: 0.45, ease: [0.16, 1, 0.3, 1] } }}
         className="px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full"
       >
         <ChartAreaInteractive data={currentChartData} />
@@ -236,25 +249,15 @@ export function DashboardContent({
 
       {/* 4. Bottom Section: Recent Cases & Recent Sketches (8-col / 4-col optimal layout) */}
       <motion.div
-        layout
         variants={itemVariants}
-        transition={{ layout: { duration: 0.45, ease: [0.16, 1, 0.3, 1] } }}
         className="grid grid-cols-1 gap-4 px-4 sm:px-6 lg:px-8 lg:grid-cols-12 max-w-7xl mx-auto w-full items-stretch"
       >
-        <motion.div
-          layout
-          transition={{ layout: { duration: 0.45, ease: [0.16, 1, 0.3, 1] } }}
-          className="lg:col-span-8 flex flex-col"
-        >
+        <div className="lg:col-span-8 flex flex-col">
           <RecentCasesTable cases={currentCases} />
-        </motion.div>
-        <motion.div
-          layout
-          transition={{ layout: { duration: 0.45, ease: [0.16, 1, 0.3, 1] } }}
-          className="lg:col-span-4 flex flex-col"
-        >
+        </div>
+        <div className="lg:col-span-4 flex flex-col">
           <RecentSketches sketches={currentSketches} />
-        </motion.div>
+        </div>
       </motion.div>
     </motion.div>
   );

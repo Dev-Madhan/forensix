@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
+import { getSessionCookie } from "better-auth/cookies";
+import { getServerSession } from "@/lib/session";
 import { Auth1 } from "@/features/auth/components/auth-form";
 
 export const metadata: Metadata = {
@@ -10,11 +11,13 @@ export const metadata: Metadata = {
 };
 
 export default async function AuthPage() {
-  // If already authenticated, redirect to dashboard
+  // Only verify session when a session cookie is present; unauthenticated visitors skip DB work entirely
   const reqHeaders = await headers();
-  const session = await auth.api.getSession({ headers: reqHeaders });
-  if (session) {
-    redirect("/");
+  if (getSessionCookie(reqHeaders)) {
+    const session = await getServerSession();
+    if (session) {
+      redirect("/");
+    }
   }
 
   return (

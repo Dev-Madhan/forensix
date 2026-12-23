@@ -4,13 +4,13 @@ import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import { headers } from "next/headers";
 import { CreateCaseSchema, UpdateCaseSchema } from "@/features/cases/schemas";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/cache-tags";
+import { getServerSession } from "@/lib/session";
 import { broadcastForensicEvent } from "@/lib/forensic-events";
 
 export async function createCase(data: unknown) {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
+  const session = await getServerSession();
 
   if (!session || !session.user) {
     return { error: "Unauthorized" };
@@ -110,6 +110,8 @@ export async function createCase(data: unknown) {
       console.warn("Broadcast event warning:", evErr);
     }
 
+    revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath("/dashboard/cases");
     revalidatePath(`/case-details/${newCase.caseNumber}`);
     revalidatePath(`/case-details/${newCase.id}`);
@@ -139,9 +141,7 @@ export async function createCase(data: unknown) {
 }
 
 export async function updateCase(data: unknown) {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
+  const session = await getServerSession();
 
   if (!session || !session.user) {
     return { error: "Unauthorized" };
@@ -196,6 +196,8 @@ export async function updateCase(data: unknown) {
         console.warn("Broadcast event warning:", evErr);
       }
 
+      revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
+      revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
       revalidatePath("/dashboard/cases");
       revalidatePath(`/dashboard/cases/${updatedCase.id}`);
       revalidatePath(`/case-details/${updatedCase.caseNumber}`);
@@ -276,6 +278,8 @@ export async function archiveCase(
         }).catch((err) => console.warn("Failed to create audit log for archival:", err));
       }
 
+      revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
+      revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
       revalidatePath("/dashboard/cases");
       revalidatePath(`/dashboard/cases/${updatedCase.id}`);
       revalidatePath(`/case-details/${updatedCase.caseNumber}`);
@@ -355,6 +359,8 @@ export async function unarchiveCase(
         }).catch((err) => console.warn("Failed to create audit log for unarchival:", err));
       }
 
+      revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
+      revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
       revalidatePath("/dashboard/cases");
       revalidatePath(`/dashboard/cases/${updatedCase.id}`);
       revalidatePath(`/case-details/${updatedCase.caseNumber}`);

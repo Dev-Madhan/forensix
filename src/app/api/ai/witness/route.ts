@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "@/lib/session";
 import { processWitnessStatement } from "@/features/sketches/services/witness";
 import { AIServiceError } from "@/features/sketches/services/client";
 
@@ -11,6 +12,11 @@ export const dynamic = "force-dynamic";
  * Complies with Sections 27-30 of the Forensix AI Integration Guide.
  */
 export async function POST(request: NextRequest) {
+  const session = await getServerSession();
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const rawBody = await request.json();
 

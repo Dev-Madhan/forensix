@@ -1,8 +1,6 @@
 import { Suspense } from "react";
-import { headers } from "next/headers";
 import Link from "next/link";
-import { auth } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { getSessionUser } from "@/lib/session";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import {
   SidebarInset,
@@ -21,7 +19,6 @@ import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
 import { getCriminalsForTable, getCriminalIntelligenceMetrics } from "@/features/criminals/queries";
-import { CriminalSectionCards } from "@/features/criminals/components/criminal-section-cards";
 import { CriminalsTable } from "@/features/criminals/components/criminals-table";
 
 export const metadata = {
@@ -44,27 +41,19 @@ export default async function CriminalsPage({
     order?: string;
   }>;
 }) {
-  let session = null;
-  try {
-    session = await auth.api.getSession({
-      headers: await headers(),
-    });
-  } catch (err) {
-    console.warn("Session check fallback on criminals page:", err);
-  }
-
-  const user = session?.user
+  const sessionUser = await getSessionUser();
+  const user = sessionUser
     ? {
-        name: session.user.name,
-        email: session.user.email,
-        avatar: session.user.image || undefined,
-        role: (session.user as { role?: string })?.role || "INVESTIGATOR",
+        name: sessionUser.name,
+        email: sessionUser.email,
+        avatar: sessionUser.avatar,
+        role: sessionUser.role,
       }
     : undefined;
 
   const resolvedParams = searchParams ? await searchParams : undefined;
-  const page = resolvedParams?.page ? Math.max(1, parseInt(resolvedParams.page, 10)) : 1;
-  const pageSize = resolvedParams?.pageSize ? Math.max(10, parseInt(resolvedParams.pageSize, 10)) : 50;
+  const page = resolvedParams?.page ? Math.max(1, parseInt(resolvedParams.page, 10) || 1) : 1;
+  const pageSize = resolvedParams?.pageSize ? Math.min(50, Math.max(5, parseInt(resolvedParams.pageSize, 10) || 10)) : 10;
   const search = resolvedParams?.q || resolvedParams?.search || undefined;
   const status = resolvedParams?.status || undefined;
   const riskLevel = resolvedParams?.risk || undefined;

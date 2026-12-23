@@ -89,6 +89,20 @@ const secondaryItems = [
   },
 ];
 
+function NavUserSessionFallback() {
+  const { data: session } = authClient.useSession();
+  return (
+    <NavUser
+      user={{
+        name: session?.user?.name || "Investigator",
+        email: session?.user?.email || "officer@forensix.gov",
+        avatar: session?.user?.image || undefined,
+        role: (session?.user as { role?: string })?.role || "INVESTIGATOR",
+      }}
+    />
+  );
+}
+
 interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
   user?: {
     name: string;
@@ -96,21 +110,19 @@ interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
     avatar?: string;
     role?: string;
   };
+  /** When true (e.g. inside route loading.tsx skeletons), skip client session fetch */
+  skipSessionFetch?: boolean;
 }
 
-export function AppSidebar({ user: propUser, ...props }: AppSidebarProps) {
+export function AppSidebar({ user: propUser, skipSessionFetch = false, ...props }: AppSidebarProps) {
   const pathname = usePathname();
-  const { data: session } = authClient.useSession();
   const [hoveredItem, setHoveredItem] = React.useState<string | null>(null);
 
-  const user = propUser || {
-    name: session?.user?.name || "Investigator",
-    email: session?.user?.email || "officer@forensix.gov",
-    avatar: session?.user?.image || undefined,
-    role: (session?.user as { role?: string })?.role || "INVESTIGATOR",
-  };
-
   const isDashboardActive = pathname === "/dashboard";
+
+  // Avoid firing a redundant client-side /api/auth/get-session request when the
+  // Server Component already provided the authenticated user.
+  const resolvedUser = propUser;
 
   return (
     <Sidebar variant="inset" {...props}>
@@ -358,7 +370,19 @@ export function AppSidebar({ user: propUser, ...props }: AppSidebarProps) {
 
       {/* User profile dropdown component */}
       <SidebarFooter className="p-2">
-        <NavUser user={user} />
+        {resolvedUser ? (
+          <NavUser user={resolvedUser} />
+        ) : skipSessionFetch ? (
+          <div className="flex items-center gap-2.5 p-2 rounded-lg">
+            <div className="size-8 rounded-lg bg-muted animate-pulse shrink-0" />
+            <div className="flex-1 space-y-1.5 min-w-0">
+              <div className="h-3 w-24 rounded bg-muted animate-pulse" />
+              <div className="h-2.5 w-32 rounded bg-muted/70 animate-pulse" />
+            </div>
+          </div>
+        ) : (
+          <NavUserSessionFallback />
+        )}
       </SidebarFooter>
 
       <SidebarRail />

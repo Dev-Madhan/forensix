@@ -13,7 +13,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Badge } from "@/components/ui/badge";
 import { useSketch } from "./sketch-context";
 
 export function CompositeSketchHeader() {
@@ -39,20 +38,30 @@ export function CompositeSketchHeader() {
 
   React.useEffect(() => {
     let isMounted = true;
+    let activeController: AbortController | null = null;
     const checkHealth = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
       try {
-        const res = await fetch("/api/ai/health", { cache: "no-store" });
+        const res = await fetch("/api/ai/health", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         if (isMounted) {
           setAiStatus(res.ok ? "online" : "offline");
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         if (isMounted) setAiStatus("offline");
       }
     };
     checkHealth();
-    const interval = setInterval(checkHealth, 30000);
+    const interval = setInterval(checkHealth, 60000);
     return () => {
       isMounted = false;
+      activeController?.abort();
       clearInterval(interval);
     };
   }, []);

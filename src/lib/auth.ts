@@ -30,6 +30,14 @@ export const auth = betterAuth({
     enabled: true,
   },
 
+  session: {
+    cookieCache: {
+      enabled: true,
+      maxAge: 2 * 60, // 2 minutes encrypted JWE cookie cache — eliminates per-request DB session lookups
+      strategy: "jwe",
+    },
+  },
+
   socialProviders: {
     google: {
       clientId: env.GOOGLE_CLIENT_ID,

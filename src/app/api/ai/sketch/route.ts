@@ -1,4 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidateTag } from "next/cache";
+import { PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import { getServerSession } from "@/lib/session";
+import { CACHE_TAGS } from "@/lib/cache-tags";
+import { tigris, TIGRIS_BUCKET } from "@/lib/tigris";
+import { persistDerivativesForUpload } from "@/lib/tigris-derivatives";
+import { decodeAndValidateDataUri } from "@/lib/image-validation";
 import { buildForensicPrompt } from "@/features/sketches/services/sketch-prompt-builder";
 import { synthesizeProceduralSketch } from "@/features/sketches/services/forensic-procedural-synthesizer";
 import { env } from "@/env";
@@ -23,6 +30,11 @@ export const dynamic = "force-dynamic";
  * polling endpoint, but the primary response contains the image directly.
  */
 export async function POST(request: NextRequest) {
+  const session = await getServerSession();
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const rawBody = await request.json();
 
@@ -203,12 +215,84 @@ export async function POST(request: NextRequest) {
         generationEngine = "procedural_svg_fallback";
       }
 
-      // Update Job as COMPLETED in DB (for audit trail / polling fallback)
+      // Permanently offload generated image bytes to private Tigris storage.
+      // Never persist multi-MB Base64 payloads into GenerationJob or Sketch rows.
+      let persistedImageRef: string | null = null;
+      let publicResponseUrl: string | null = null;
+      let responseContentType = "image/png";
+      let imageSizeBytes = 0;
+      let sha256Hash: string | null = null;
+
+      if (finalImageUrl && finalImageUrl.startsWith("data:")) {
+        const validated = decodeAndValidateDataUri(finalImageUrl);
+        responseContentType = validated.mimeType;
+        imageSizeBytes = validated.size;
+        sha256Hash = crypto.createHash("sha256").update(validated.buffer).digest("hex");
+
+        const safeCase = String(caseId).replace(/[^a-zA-Z0-9_-]/g, "_");
+        const storageKey = `sketches/${safeCase}/${job.id}.${validated.ext}`;
+
+        let uploadedEtag: string | undefined;
+        let lastUploadErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const putRes = await tigris.send(
+              new PutObjectCommand({
+                Bucket: TIGRIS_BUCKET,
+                Key: storageKey,
+                Body: validated.buffer,
+                ContentType: validated.mimeType,
+                Metadata: {
+                  sha256: sha256Hash,
+                  "job-id": job.id,
+                  "case-id": safeCase,
+                },
+              })
+            );
+            // Verify object exists in private Tigris before storing DB reference
+            const headRes = await tigris.send(
+              new HeadObjectCommand({ Bucket: TIGRIS_BUCKET, Key: storageKey })
+            );
+            if (!headRes.ContentLength || headRes.ContentLength <= 0) {
+              throw new Error("Uploaded sketch object verification returned empty length.");
+            }
+            uploadedEtag = putRes.ETag || headRes.ETag;
+            lastUploadErr = null;
+            break;
+          } catch (s3Err) {
+            lastUploadErr = s3Err;
+          }
+        }
+
+        if (lastUploadErr) {
+          throw new Error(
+            `Failed to persist generated sketch to private Tigris storage: ${
+              lastUploadErr instanceof Error ? lastUploadErr.message : String(lastUploadErr)
+            }`
+          );
+        }
+
+        persistedImageRef = storageKey;
+        publicResponseUrl = `/api/storage?key=${encodeURIComponent(storageKey)}`;
+
+        // Pre-generate persistent WebP derivatives in background keyed by verified S3 ETag
+        void persistDerivativesForUpload({
+          sourceKey: storageKey,
+          sourceBuffer: validated.buffer,
+          mimeType: validated.mimeType,
+          versionHint: uploadedEtag,
+        });
+      } else if (finalImageUrl) {
+        persistedImageRef = finalImageUrl;
+        publicResponseUrl = finalImageUrl;
+      }
+
+      // Update Job as COMPLETED in DB (stores compact Tigris storage key only — zero Base64 bloat)
       await prisma.generationJob.update({
         where: { id: job.id },
         data: {
           status: "COMPLETED",
-          imageUrl: finalImageUrl,
+          imageUrl: persistedImageRef,
         }
       });
 
@@ -253,23 +337,26 @@ export async function POST(request: NextRequest) {
           : `${genderLabel} • Composite`;
 
         // Persist into permanent Sketch entity if valid case exists
-        if (targetCaseId && finalImageUrl) {
+        if (targetCaseId && persistedImageRef) {
           await prisma.sketch.create({
             data: {
               id: job.id,
               caseId: targetCaseId,
               witnessId: witnessId || null,
-              imageUrl: finalImageUrl,
+              imageUrl: persistedImageRef,
               description: title,
             },
           }).catch(() => {});
         }
 
+        revalidateTag(CACHE_TAGS.SKETCHES, { expire: 0 });
+        revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
+
         broadcastForensicEvent({
           type: "SKETCH_GENERATED",
           data: {
             id: job.id,
-            imageUrl: finalImageUrl,
+            imageUrl: publicResponseUrl,
             title,
             prompt: promptText,
             caseId: targetCaseId || undefined,
@@ -283,13 +370,16 @@ export async function POST(request: NextRequest) {
         console.warn("[AI Route] Broadcast sketch event notice:", evErr);
       }
 
-      // Return the complete result directly — no polling needed
+      // Return lightweight authorized metadata — never return raw Base64 blobs
       return NextResponse.json({
         job_id: job.id,
         status: "completed",
         image: {
-          url: finalImageUrl,
-          content_type: finalImageUrl?.startsWith("data:image/svg") ? "image/svg+xml" : "image/png",
+          url: publicResponseUrl,
+          storage_key: persistedImageRef,
+          content_type: responseContentType,
+          size_bytes: imageSizeBytes || undefined,
+          sha256: sha256Hash || undefined,
         },
         metadata: {
           engine: generationEngine,

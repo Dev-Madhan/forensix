@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getServerSession } from "@/lib/session";
 import { getCaseReportSource } from "@/features/reports/queries";
 import { resolveCaseBySlug } from "@/features/cases/resolve-case";
 
@@ -14,6 +15,11 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ caseId: string }> }
 ) {
+  const session = await getServerSession();
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const { caseId } = await context.params;
     if (!caseId) {
@@ -47,20 +53,20 @@ export async function GET(
 
     // Compile Evidence
     const evidenceList = (dbCase?.evidences && dbCase.evidences.length > 0)
-      ? dbCase.evidences.map((e: any) => ({
+      ? dbCase.evidences.map((e: { id: string; name?: string; title?: string; fileName?: string; type?: string; category?: string; location?: string; custodian?: string; uploadedAt?: Date | string; status?: string; hash?: string; sha256Hash?: string | null }) => ({
           id: e.id,
-          name: e.name || e.title || "Evidence item",
+          name: e.name || e.title || e.fileName || "Evidence item",
           type: e.type || "PHYSICAL",
           category: e.category || "Physical Evidence",
           locationFound: e.location || location,
           custodian: e.custodian || assignedOfficer,
           dateLogged: e.uploadedAt ? new Date(e.uploadedAt).toISOString() : new Date().toISOString(),
           status: e.status || "SECURED_IN_LAB",
-          hash: e.hash || `SHA256-${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
+          hash: e.hash || e.sha256Hash || `SHA256-${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
         }))
-      : (source?.mockEvidence || []).map((e: any) => ({
+      : (source?.mockEvidence || []).map((e: { id: string; title?: string; name?: string; type?: string; category?: string; location?: string; custodian?: string; collectedDate?: string; status?: string; hash?: string }) => ({
           id: e.id,
-          name: e.title,
+          name: e.title || e.name || "Evidence item",
           type: e.type,
           category: e.category,
           locationFound: e.location || location,
@@ -71,7 +77,7 @@ export async function GET(
         }));
 
     // Compile Suspects
-    const suspectsList = (source?.mockSuspects || []).map((s: any) => ({
+    const suspectsList = (source?.mockSuspects || []).map((s: { id: string; name: string; alias?: string; status?: string; age?: number; threatLevel?: string; matchScore?: number; notes?: string }) => ({
       id: s.id,
       name: s.name,
       alias: s.alias || "None Recorded",
@@ -84,7 +90,7 @@ export async function GET(
 
     // Compile Witnesses
     const witnessesList = (dbCase?.witnesses && dbCase.witnesses.length > 0)
-      ? dbCase.witnesses.map((w: any) => ({
+      ? dbCase.witnesses.map((w: { id: string; name: string; statement?: string | null; contactInfo?: string | null }) => ({
           id: w.id,
           name: w.name,
           statement: w.statement || "No statement text logged.",

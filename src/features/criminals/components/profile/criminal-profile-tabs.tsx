@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { motion, AnimatePresence } from "motion/react";
@@ -109,7 +110,6 @@ import {
 import { SuspectRole, SuspectCaseStatus, type Criminal } from "@prisma/client";
 import { toast } from "sonner";
 import { SuspectAvatar } from "@/features/criminals/components/suspect-avatar";
-import { CriminalActivityTab } from "./activity/criminal-activity-tab";
 import {
   linkCriminalToCase,
   unlinkCriminalFromCase,
@@ -129,8 +129,23 @@ import { useCriminalRealtime } from "@/features/criminals/hooks/use-criminal-rea
 import { uploadEvidence } from "@/features/evidence/actions";
 import { getCaseSlug, getRecordSlug, getCriminalSlug } from "@/features/criminals/slug";
 import { useRouter } from "next/navigation";
-import { LinkCriminalCaseDialog } from "@/features/criminals/components/link-criminal-case-dialog";
-import { SyndicateNetworkGraph } from "./syndicate-network-graph";
+
+// Lazy-load heavy secondary tab views & modals so the criminal profile overview renders faster
+const CriminalActivityTab = dynamic(
+  () => import("./activity/criminal-activity-tab").then((mod) => mod.CriminalActivityTab),
+  { ssr: false }
+);
+const LinkCriminalCaseDialog = dynamic(
+  () =>
+    import("@/features/criminals/components/link-criminal-case-dialog").then(
+      (mod) => mod.LinkCriminalCaseDialog
+    ),
+  { ssr: false }
+);
+const SyndicateNetworkGraph = dynamic(
+  () => import("./syndicate-network-graph").then((mod) => mod.SyndicateNetworkGraph),
+  { ssr: false }
+);
 
 const DEFAULT_SUGGESTED_ALIASES = [
   "Shadow",

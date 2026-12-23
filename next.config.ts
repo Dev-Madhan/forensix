@@ -1,14 +1,19 @@
 import type { NextConfig } from "next";
 import "./src/env";
+
 const nextConfig: NextConfig = {
   allowedDevOrigins: ["192.168.29.12"],
   reactCompiler: true,
+  serverExternalPackages: ["sharp"],
   experimental: {
     serverActions: {
       bodySizeLimit: "120mb",
     },
+    optimizePackageImports: ["@base-ui/react", "motion"],
   },
   images: {
+    formats: ["image/avif", "image/webp"],
+    minimumCacheTTL: 3600,
     localPatterns: [
       {
         pathname: "/api/**",

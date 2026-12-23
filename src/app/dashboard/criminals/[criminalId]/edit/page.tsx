@@ -1,7 +1,6 @@
-import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { auth } from "@/lib/auth";
+import { getSessionUser } from "@/lib/session";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import {
   SidebarInset,
@@ -61,24 +60,17 @@ export default async function CriminalEditPage({
   }
 
   // Resolve private Tigris S3 storage key to safe permanent streaming endpoint
-  const mugshotDisplayUrl = getSafeStorageUrl(criminal.mugshotUrl);
+  const mugshotDisplayUrl = getSafeStorageUrl(criminal.mugshotUrl, "/images/suspects/arun-prakash.jpg", { width: 512 });
 
-  let user;
-  try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-    if (session?.user) {
-      user = {
-        name: session.user.name,
-        email: session.user.email,
-        avatar: session.user.image || undefined,
-        role: (session.user as { role?: string })?.role || "INVESTIGATOR",
-      };
-    }
-  } catch (err) {
-    console.warn("Session retrieval fallback in criminal edit page:", err);
-  }
+  const sessionUser = await getSessionUser();
+  const user = sessionUser
+    ? {
+        name: sessionUser.name,
+        email: sessionUser.email,
+        avatar: sessionUser.avatar,
+        role: sessionUser.role,
+      }
+    : undefined;
 
   return (
     <SidebarProvider>

@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "@/lib/session";
 import { searchSuspectRecognition } from "@/features/sketches/services/recognition";
 import { AIServiceError } from "@/features/sketches/services/client";
-import { searchSuspectsByVector, executeNeonQuery } from "@/lib/neon-pgvector";
+import { searchSuspectsByVector } from "@/lib/neon-pgvector";
+import { prisma } from "@/lib/prisma";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -12,6 +14,11 @@ export const dynamic = "force-dynamic";
  * cosine similarity search, conforming to Phase 7 of the Forensix Roadmap.
  */
 export async function POST(request: NextRequest) {
+  const session = await getServerSession();
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const rawBody = await request.json();
 
@@ -71,12 +78,20 @@ export async function POST(request: NextRequest) {
 
       // 2. Resilient Database Fallback: Query live Neon database suspects
       try {
-        const fallbackRows = await executeNeonQuery<any>(
-          `SELECT id, "criminalId", "firstName", "lastName", alias, status, "mugshotUrl", "lastKnownLocation"
-           FROM "Criminal"
-           ORDER BY "createdAt" DESC
-           LIMIT ${limit};`
-        );
+        const fallbackRows = await prisma.criminal.findMany({
+          take: limit,
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true,
+            criminalId: true,
+            firstName: true,
+            lastName: true,
+            alias: true,
+            status: true,
+            mugshotUrl: true,
+            lastKnownLocation: true,
+          },
+        });
 
         const matches = fallbackRows.map((row, idx) => ({
           criminal_id: row.criminalId || row.id,

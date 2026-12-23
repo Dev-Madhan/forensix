@@ -114,6 +114,7 @@ export function SignUpCard({
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isPending) return;
     setIsPending(true);
 
     const formData = new FormData(e.currentTarget);
@@ -129,23 +130,29 @@ export function SignUpCard({
       return;
     }
 
-    const { error } = await authClient.signUp.email({
-      name,
-      email,
-      password,
-      // @ts-expect-error - Custom field configured in Better Auth server
-      badgeId: badgeId || undefined,
-      provider: "email",
-    });
+    try {
+      const { error } = await authClient.signUp.email({
+        name,
+        email,
+        password,
+        // @ts-expect-error - Custom field configured in Better Auth server
+        badgeId: badgeId || undefined,
+        provider: "email",
+      });
 
-    if (error) {
-      toast.error(error.message || "Failed to create account.");
-      setIsPending(false);
-    } else {
+      if (error) {
+        toast.error(error.message || "Failed to create account.");
+        setIsPending(false);
+        return;
+      }
+
       const firstName = name.split(" ")[0] || "";
       toast.success(`Welcome to Forensix, ${firstName}!`);
+      router.replace("/");
       router.refresh();
-      router.push("/");
+    } catch {
+      toast.error("Registration failed. Please try again.");
+      setIsPending(false);
     }
   };
 

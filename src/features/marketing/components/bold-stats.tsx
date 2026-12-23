@@ -3,7 +3,8 @@
 import React, { useRef, useEffect, useState } from 'react'
 import { TimelineAnimation } from '@/components/ui/timeline-animation'
 import NumberFlow from '@number-flow/react'
-import { animate, useMotionValue, Variants } from 'framer-motion'
+import { animate, useMotionValue, type Variants } from 'motion/react'
+import Image from 'next/image'
 import { useInView } from 'react-intersection-observer'
 
 function AnimatedStatValue({ 
@@ -94,10 +95,12 @@ export const BoldStats = () => {
             {/* Gradient overlays to fade the edges into the background */}
             <div className="absolute inset-0 bg-linear-to-r from-background via-transparent to-background z-10 pointer-events-none" />
             <div className="absolute inset-0 bg-linear-to-b from-background via-transparent to-background z-10 pointer-events-none" />
-            <img
+            <Image
               src="/images/stats-image.png"
               alt="Forensix AI visualization"
-              className="w-full h-full object-cover opacity-80 mix-blend-screen"
+              fill
+              sizes="(max-width: 640px) 100vw, 384px"
+              className="object-cover opacity-80 mix-blend-screen"
             />
           </TimelineAnimation>
         </div>

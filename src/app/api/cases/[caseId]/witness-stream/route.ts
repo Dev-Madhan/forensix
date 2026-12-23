@@ -1,4 +1,5 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "@/lib/session";
 import { forensicEventEmitter, type ForensicEventPayload } from "@/lib/forensic-events";
 
 export const dynamic = "force-dynamic";
@@ -7,6 +8,11 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ caseId: string }> }
 ) {
+  const session = await getServerSession();
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const { caseId } = await context.params;
 
   let heartbeatTimer: NodeJS.Timeout | null = null;

@@ -11,8 +11,11 @@ import {
   UpdateCriminalRecordSchema,
 } from "@/features/criminals/schemas";
 import { broadcastCriminalEvent } from "@/lib/criminal-events";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { CACHE_TAGS } from "@/lib/cache-tags";
+import { getServerSession } from "@/lib/session";
 import { tigris, TIGRIS_BUCKET } from "@/lib/tigris";
+import { persistDerivativesForUpload } from "@/lib/tigris-derivatives";
 import { PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import crypto from "crypto";
 import {
@@ -70,9 +73,11 @@ export async function createCriminal(data: unknown) {
       const vector = generateNormalizedEmbedding(criminal.id + (criminal.criminalId || ""));
       const vectorStr = `[${vector.join(",")}]`;
       const faceEmbId = `ARCFACE-512D-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-      await prisma.$executeRawUnsafe(
-        `UPDATE "Criminal" SET embedding = '${vectorStr}'::vector, "biometricEnrolledAt" = NOW(), "faceEmbeddingId" = '${faceEmbId}' WHERE id = '${criminal.id}';`
-      );
+      await prisma.$executeRaw`
+        UPDATE "Criminal"
+        SET embedding = ${vectorStr}::vector, "biometricEnrolledAt" = NOW(), "faceEmbeddingId" = ${faceEmbId}
+        WHERE id = ${criminal.id}
+      `;
     } catch (pgvErr) {
       console.warn("Auto-enrollment pgvector warning on create:", pgvErr);
     }
@@ -93,6 +98,8 @@ export async function createCriminal(data: unknown) {
     });
 
 
+    revalidateTag(CACHE_TAGS.CRIMINALS, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath("/dashboard/criminals");
     return { success: true, data: criminal };
   } catch (error) {
@@ -171,6 +178,8 @@ export async function updateCriminal(data: unknown) {
     }
 
     try {
+      revalidateTag(CACHE_TAGS.CRIMINALS, { expire: 0 });
+      revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
       revalidatePath("/dashboard/criminals");
       revalidatePath(`/dashboard/criminals/${criminal.id}`);
       if (criminal.criminalId) {
@@ -209,14 +218,23 @@ export async function uploadMugshot(formData: FormData) {
     const mugshotId = crypto.randomUUID();
     const storageKey = `criminals/mugshots/${mugshotId}/${safeFileName}`;
 
-    await tigris.send(
+    const mugshotMimeType = file.type || "image/jpeg";
+    const putRes = await tigris.send(
       new PutObjectCommand({
         Bucket: TIGRIS_BUCKET,
         Key: storageKey,
         Body: buffer,
-        ContentType: file.type || "image/jpeg",
+        ContentType: mugshotMimeType,
       })
     );
+
+    // Best-effort non-blocking persistent WebP preview derivative generation (64–1024px) keyed by S3 ETag
+    void persistDerivativesForUpload({
+      sourceKey: storageKey,
+      sourceBuffer: buffer,
+      mimeType: mugshotMimeType,
+      versionHint: putRes.ETag,
+    });
 
     return { success: true, storageKey };
   } catch (error: any) {
@@ -254,6 +272,8 @@ export async function archiveCriminal(criminalId: string, reason?: string) {
       },
     });
 
+    revalidateTag(CACHE_TAGS.CRIMINALS, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath("/dashboard/criminals");
     revalidatePath(`/dashboard/criminals/${criminal.id}`);
     if (criminal.criminalId) {
@@ -302,6 +322,8 @@ export async function bulkArchiveCriminals(criminalIds: string[], reason?: strin
       },
     });
 
+    revalidateTag(CACHE_TAGS.CRIMINALS, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath("/dashboard/criminals");
     return { success: true, count: updated.count };
   } catch (error) {
@@ -689,6 +711,8 @@ export async function updateCriminalStatusAndRisk(params: {
     });
 
 
+    revalidateTag(CACHE_TAGS.CRIMINALS, { expire: 0 });
+    revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
     revalidatePath("/dashboard/criminals");
     revalidatePath(`/dashboard/criminals/${criminal.id}`);
 

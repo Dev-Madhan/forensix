@@ -1,14 +1,31 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
+import { getServerSession } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { broadcastCriminalEvent } from "@/lib/criminal-events";
 import { tigris, TIGRIS_BUCKET } from "@/lib/tigris";
-import { PutObjectCommand } from "@aws-sdk/client-s3";
+import { persistDerivativesForUpload } from "@/lib/tigris-derivatives";
+import { decodeAndValidateDataUri } from "@/lib/image-validation";
+import { PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { SurveillanceHitStatus } from "@prisma/client";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
+  // Require either an authenticated investigator session OR matching AI_SERVICE_SECRET header
+  const providedSecret = request.headers.get("x-ai-secret") || request.headers.get("x-api-key");
+  const expectedSecret = process.env.AI_SERVICE_SECRET;
+  const hasValidServiceSecret = Boolean(
+    expectedSecret && providedSecret && providedSecret.length === expectedSecret.length &&
+      crypto.timingSafeEqual(Buffer.from(providedSecret), Buffer.from(expectedSecret))
+  );
+  if (!hasValidServiceSecret) {
+    const session = await getServerSession();
+    if (!session?.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+  }
+
   try {
     const body = await request.json().catch(() => null);
     if (!body) {
@@ -50,31 +67,63 @@ export async function POST(request: Request) {
     let finalMediaUrl = capturedMediaUrl || null;
     let evidenceHash = "";
 
-    // 1. Process and cryptographically seal keyframe if Base64 provided
+    // 1. Validate, cryptographically seal, and persist keyframe to private Tigris (never store Base64 in DB)
     if (capturedMediaBase64 && typeof capturedMediaBase64 === "string") {
-      const cleanBase64 = capturedMediaBase64.replace(/^data:image\/\w+;base64,/, "");
-      const buffer = Buffer.from(cleanBase64, "base64");
-
-      // Compute SHA-256 hash of raw frame bytes
-      evidenceHash = crypto.createHash("sha256").update(buffer).digest("hex");
-
-      const storageKey = `surveillance-hits/${criminal.criminalId}/${sensorId}-${Date.now()}.jpg`;
-
+      let validated;
       try {
-        await tigris.send(
-          new PutObjectCommand({
-            Bucket: TIGRIS_BUCKET,
-            Key: storageKey,
-            Body: buffer,
-            ContentType: "image/jpeg",
-          })
+        validated = decodeAndValidateDataUri(capturedMediaBase64);
+      } catch (valErr) {
+        return NextResponse.json(
+          { error: valErr instanceof Error ? valErr.message : "Invalid captured image payload." },
+          { status: 400 }
         );
-        finalMediaUrl = `/api/storage?key=${encodeURIComponent(storageKey)}`;
-      } catch (s3Err) {
-        console.warn("Tigris S3 upload fallback for surveillance keyframe:", s3Err);
-        // Fallback to storing as data URI so proof is not lost
-        finalMediaUrl = `data:image/jpeg;base64,${cleanBase64.slice(0, 1024 * 50)}`; // truncated preview fallback
       }
+
+      evidenceHash = crypto.createHash("sha256").update(validated.buffer).digest("hex");
+      const storageKey = `surveillance-hits/${criminal.criminalId}/${sensorId}-${Date.now()}.${validated.ext}`;
+
+      let uploadedEtag: string | undefined;
+      let uploadErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const putRes = await tigris.send(
+            new PutObjectCommand({
+              Bucket: TIGRIS_BUCKET,
+              Key: storageKey,
+              Body: validated.buffer,
+              ContentType: validated.mimeType,
+              Metadata: { sha256: evidenceHash, "sensor-id": sensorId.trim() },
+            })
+          );
+          const headRes = await tigris.send(
+            new HeadObjectCommand({ Bucket: TIGRIS_BUCKET, Key: storageKey })
+          );
+          if (!headRes.ContentLength || headRes.ContentLength <= 0) {
+            throw new Error("Uploaded surveillance frame verification failed.");
+          }
+          uploadedEtag = putRes.ETag || headRes.ETag;
+          uploadErr = null;
+          break;
+        } catch (s3Err) {
+          uploadErr = s3Err;
+        }
+      }
+
+      if (uploadErr) {
+        console.error("Tigris S3 upload failed for surveillance keyframe:", uploadErr);
+        return NextResponse.json(
+          { error: "Storage service unavailable: unable to persist surveillance keyframe safely." },
+          { status: 503 }
+        );
+      }
+
+      finalMediaUrl = `/api/storage?key=${encodeURIComponent(storageKey)}`;
+      void persistDerivativesForUpload({
+        sourceKey: storageKey,
+        sourceBuffer: validated.buffer,
+        mimeType: validated.mimeType,
+        versionHint: uploadedEtag,
+      });
     } else if (finalMediaUrl) {
       evidenceHash = crypto.createHash("sha256").update(finalMediaUrl).digest("hex");
     } else {

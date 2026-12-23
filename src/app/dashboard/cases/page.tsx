@@ -1,7 +1,8 @@
-import { headers } from "next/headers";
 import Link from "next/link";
-import { auth } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { Prisma, CaseStatus } from "@prisma/client";
+import { getSessionUser } from "@/lib/session";
+import { prisma, withDbRetry } from "@/lib/prisma";
+import { getCaseMetrics } from "@/features/cases/queries";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import {
   SidebarInset,
@@ -28,205 +29,280 @@ export const metadata = {
   description: "Comprehensive records, suspect profiles, and forensic tracking in one place.",
 };
 
-export default async function CasesPage() {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
+function mapUiStatusToEnum(raw?: string): CaseStatus | undefined {
+  if (!raw || raw === "ALL" || raw === "All Statuses") return undefined;
+  const norm = raw.trim().toLowerCase();
+  if (norm === "open") return CaseStatus.OPEN;
+  if (norm.includes("investigat")) return CaseStatus.UNDER_INVESTIGATION;
+  if (norm === "archived") return CaseStatus.ARCHIVED;
+  if (norm === "closed" || norm === "solved") return CaseStatus.CLOSED;
+  if (norm === "cold") return CaseStatus.COLD;
+  if (norm === "on hold" || norm === "on_hold") return CaseStatus.ON_HOLD;
+  const upper = raw.trim().toUpperCase().replace(/\s+/g, "_");
+  if (Object.values(CaseStatus).includes(upper as CaseStatus)) {
+    return upper as CaseStatus;
+  }
+  return undefined;
+}
 
-  const user = session?.user
+export default async function CasesPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{
+    q?: string;
+    status?: string;
+    type?: string;
+    from?: string;
+    to?: string;
+    page?: string;
+    pageSize?: string;
+  }>;
+}) {
+  const sessionUser = await getSessionUser();
+  const user = sessionUser
     ? {
-        name: session.user.name,
-        email: session.user.email,
-        avatar: session.user.image || undefined,
-        role: (session.user as { role?: string })?.role || "INVESTIGATOR",
+        name: sessionUser.name,
+        email: sessionUser.email,
+        avatar: sessionUser.avatar,
+        role: sessionUser.role,
       }
     : undefined;
 
-  // Query real-time case counts from database with resilient fallback defaults
-  let totalCount = 0;
-  let openCount = 0;
-  let investigatingCount = 0;
-  let resolvedCount = 0;
+  const params = searchParams ? await searchParams : {};
+  const page = Math.max(1, Number.parseInt(params.page || "1", 10) || 1);
+  const pageSize = Math.min(50, Math.max(5, Number.parseInt(params.pageSize || "10", 10) || 10));
+  const search = params.q?.trim() || "";
+  const statusEnum = mapUiStatusToEnum(params.status);
+  const caseType = params.type && params.type !== "ALL" && params.type !== "All Types" ? params.type.trim() : "";
 
-  try {
-    const [total, open, investigating, resolved] = await Promise.all([
-      prisma.case.count(),
-      prisma.case.count({ where: { status: "OPEN" } }),
-      prisma.case.count({ where: { status: "UNDER_INVESTIGATION" } }),
-      prisma.case.count({ where: { status: { in: ["CLOSED", "ARCHIVED"] } } }),
-    ]);
-    totalCount = total;
-    openCount = open;
-    investigatingCount = investigating;
-    resolvedCount = resolved;
-  } catch (error) {
-    console.error("Failed to query case metrics from database:", error);
+  const whereClause: Prisma.CaseWhereInput = {};
+  const andConditions: Prisma.CaseWhereInput[] = [];
+
+  if (statusEnum) {
+    whereClause.status = statusEnum;
   }
 
-  const metrics = {
-    total: totalCount,
-    open: openCount,
-    underInvestigation: investigatingCount,
-    resolved: resolvedCount,
-  };
+  if (search) {
+    andConditions.push({
+      OR: [
+        { title: { contains: search, mode: "insensitive" } },
+        { caseNumber: { contains: search, mode: "insensitive" } },
+        { description: { contains: search, mode: "insensitive" } },
+        { assignedTo: { name: { contains: search, mode: "insensitive" } } },
+      ],
+    });
+  }
 
-  // Query cases from database if available
-  let dbCases: CaseItem[] = [];
-  try {
-    const rawCases = await prisma.case.findMany({
-      orderBy: { createdAt: "desc" },
-      include: {
-        assignedTo: {
-          select: {
-            name: true,
-            email: true,
-          },
-        },
-        evidences: {
-          orderBy: { uploadedAt: "desc" },
+  if (caseType) {
+    andConditions.push({
+      OR: [
+        { description: { contains: caseType, mode: "insensitive" } },
+        { title: { contains: caseType, mode: "insensitive" } },
+      ],
+    });
+  }
+
+  if (params.from || params.to) {
+    const createdFilter: Prisma.DateTimeFilter = {};
+    if (params.from) {
+      const d = new Date(params.from);
+      if (!Number.isNaN(d.getTime())) createdFilter.gte = d;
+    }
+    if (params.to) {
+      const d = new Date(params.to);
+      if (!Number.isNaN(d.getTime())) {
+        d.setHours(23, 59, 59, 999);
+        createdFilter.lte = d;
+      }
+    }
+    if (createdFilter.gte || createdFilter.lte) {
+      whereClause.createdAt = createdFilter;
+    }
+  }
+
+  if (andConditions.length > 0) {
+    whereClause.AND = andConditions;
+  }
+
+  // Server-side pagination + total count + cached single-SQL metrics executed in parallel
+  const [metrics, paginated] = await Promise.all([
+    getCaseMetrics(),
+    withDbRetry(async () => {
+      const [rows, total] = await Promise.all([
+        prisma.case.findMany({
+          where: whereClause,
+          orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
           select: {
             id: true,
+            caseNumber: true,
             title: true,
-            fileName: true,
-            fileUrl: true,
-            storageKey: true,
-            fileSize: true,
-            mimeType: true,
-            category: true,
-            source: true,
-            metadata: true,
-            uploadedAt: true,
-          },
-        },
-        sketches: {
-          orderBy: { createdAt: "desc" },
-          select: {
-            id: true,
-            imageUrl: true,
             description: true,
+            status: true,
             createdAt: true,
+            assignedTo: {
+              select: {
+                name: true,
+              },
+            },
+            evidences: {
+              orderBy: { uploadedAt: "desc" },
+              take: 6,
+              select: {
+                id: true,
+                title: true,
+                fileName: true,
+                fileUrl: true,
+                storageKey: true,
+                fileSize: true,
+                mimeType: true,
+                category: true,
+                source: true,
+                uploadedAt: true,
+              },
+            },
+            sketches: {
+              orderBy: { createdAt: "desc" },
+              take: 4,
+              select: {
+                id: true,
+                description: true,
+                createdAt: true,
+                imageUrl: true,
+              },
+            },
           },
+        }),
+        prisma.case.count({ where: whereClause }),
+      ]);
+      return { rows, total };
+    }).catch((error) => {
+      console.error("Failed to query paginated cases from database:", error);
+      return { rows: [], total: 0 };
+    }),
+  ]);
+
+  const dbCases: CaseItem[] = paginated.rows.map((c) => {
+    let location = "Chennai, TN";
+    let extractedType = "Transit Crime";
+    if (c.description) {
+      const locMatch = c.description.match(/Incident Location:\s*([^\n\r]+)/i);
+      if (locMatch && locMatch[1]) {
+        location = locMatch[1].trim();
+      }
+      const typeMatch = c.description.match(/Case Type:\s*([^\n\r]+)/i);
+      if (typeMatch && typeMatch[1]) {
+        extractedType = typeMatch[1].trim();
+      }
+    }
+
+    const media: import("@/features/cases/types").CaseMediaItem[] = [];
+
+    for (const ev of c.evidences) {
+      const ext = (ev.fileName || "").split(".").pop()?.toLowerCase() || "";
+      const isImg =
+        ev.category === "IMAGE" ||
+        (ev.mimeType && ev.mimeType.startsWith("image/")) ||
+        ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"].includes(ext);
+      const isVid =
+        ev.category === "VIDEO" ||
+        (ev.mimeType && ev.mimeType.startsWith("video/")) ||
+        ["mp4", "mkv", "avi", "mov", "webm", "m4v"].includes(ext);
+      const isAud =
+        ev.category === "AUDIO" ||
+        (ev.mimeType && ev.mimeType.startsWith("audio/")) ||
+        ["mp3", "wav", "m4a", "ogg", "flac"].includes(ext);
+
+      let cat: import("@/features/cases/types").CaseMediaItem["category"] = "DOCUMENT";
+      if (isImg) cat = "IMAGE";
+      else if (isVid) cat = "VIDEO";
+      else if (isAud) cat = "AUDIO";
+
+      const safeUrl =
+        getSafeStorageUrl(
+          ev.storageKey || ev.fileUrl,
+          cat === "IMAGE" ? "/images/evidence/cctv_footage_01.jpg" : undefined,
+          { width: 512 }
+        ) ||
+        ev.fileUrl ||
+        "/images/evidence/cctv_footage_01.jpg";
+
+      media.push({
+        id: ev.id,
+        title: ev.title || ev.fileName,
+        category: cat,
+        source: ev.source || "CRIME_SCENE",
+        fileUrl: safeUrl,
+        fileName: ev.fileName,
+        fileSize: ev.fileSize,
+        mimeType: ev.mimeType,
+        uploadedAt: new Date(ev.uploadedAt).toISOString(),
+        metadata: {
+          cameraName: cat === "VIDEO" ? "CAM-01 [REC]" : undefined,
+          timestamp: new Date(ev.uploadedAt).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          location,
         },
-      },
-      take: 30,
-    });
+      });
+    }
 
-    dbCases = rawCases.map((c) => {
-      // Extract clean location from description if present
-      let location = "Chennai, TN";
-      if (c.description) {
-        const match = c.description.match(/Incident Location:\s*([^\n\r]+)/i);
-        if (match && match[1]) {
-          location = match[1].trim();
-        }
-      }
+    for (const sk of c.sketches) {
+      // Never inline multi-MB data URIs into RSC flight payload
+      const safeSketchUrl = sk.imageUrl?.startsWith("data:")
+        ? `/api/sketches/${encodeURIComponent(sk.id)}/image?source=sketch&w=512`
+        : getSafeStorageUrl(sk.imageUrl, "/images/sketches/sketch-01.jpg", { width: 512 }) ||
+          "/images/sketches/sketch-01.jpg";
 
-      // Map genuine case evidence & sketches into unified media list
-      const media: import("@/features/cases/types").CaseMediaItem[] = [];
+      media.push({
+        id: sk.id,
+        title: sk.description || "AI Forensic Composite Sketch",
+        category: "SKETCH",
+        source: "FORENSIC_STUDIO",
+        fileUrl: safeSketchUrl,
+        fileName: `sketch_${sk.id.slice(0, 8)}.png`,
+        fileSize: 1024 * 512,
+        mimeType: "image/png",
+        uploadedAt: new Date(sk.createdAt).toISOString(),
+        metadata: {
+          cameraName: "AI COMPOSITE",
+          timestamp: new Date(sk.createdAt).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        },
+      });
+    }
 
-      for (const ev of c.evidences) {
-        const ext = (ev.fileName || "").split(".").pop()?.toLowerCase() || "";
-        const isImg =
-          ev.category === "IMAGE" ||
-          (ev.mimeType && ev.mimeType.startsWith("image/")) ||
-          ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"].includes(ext);
-        const isVid =
-          ev.category === "VIDEO" ||
-          (ev.mimeType && ev.mimeType.startsWith("video/")) ||
-          ["mp4", "mkv", "avi", "mov", "webm", "m4v"].includes(ext);
-        const isAud =
-          ev.category === "AUDIO" ||
-          (ev.mimeType && ev.mimeType.startsWith("audio/")) ||
-          ["mp3", "wav", "m4a", "ogg", "flac"].includes(ext);
+    let mappedStatus: CaseItem["status"] = "Open";
+    if (c.status === "UNDER_INVESTIGATION") mappedStatus = "Under Investigation";
+    else if (c.status === "ARCHIVED") mappedStatus = "Archived";
+    else if (c.status === "CLOSED") mappedStatus = "Closed";
+    else if (c.status === "COLD" || c.status === "ON_HOLD") mappedStatus = "Cold";
 
-        let cat: import("@/features/cases/types").CaseMediaItem["category"] = "DOCUMENT";
-        if (isImg) cat = "IMAGE";
-        else if (isVid) cat = "VIDEO";
-        else if (isAud) cat = "AUDIO";
-
-        const meta = (ev.metadata && typeof ev.metadata === "object" ? ev.metadata : {}) as Record<string, unknown>;
-
-        // Safely resolve fileUrl through Tigris proxy or reliable evidence fallback
-        const safeUrl =
-          getSafeStorageUrl(
-            ev.storageKey || ev.fileUrl,
-            cat === "IMAGE" ? "/images/evidence/cctv_footage_01.jpg" : undefined
-          ) || ev.fileUrl || "/images/evidence/cctv_footage_01.jpg";
-
-        media.push({
-          id: ev.id,
-          title: ev.title || ev.fileName,
-          category: cat,
-          source: ev.source || "CRIME_SCENE",
-          fileUrl: safeUrl,
-          fileName: ev.fileName,
-          fileSize: ev.fileSize,
-          mimeType: ev.mimeType,
-          uploadedAt: new Date(ev.uploadedAt).toISOString(),
-          metadata: {
-            cameraName:
-              (meta.cameraName as string) ||
-              (meta.sensorId as string) ||
-              (cat === "VIDEO" ? "CAM-01 [REC]" : undefined),
-            timestamp:
-              (meta.timestamp as string) ||
-              new Date(ev.uploadedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-            location: (meta.location as string) || location,
-          },
-        });
-      }
-
-      for (const sk of c.sketches) {
-        const safeSketchUrl =
-          getSafeStorageUrl(sk.imageUrl, "/images/sketches/sketch-01.jpg") || sk.imageUrl;
-
-        media.push({
-          id: sk.id,
-          title: sk.description || "AI Forensic Composite Sketch",
-          category: "SKETCH",
-          source: "FORENSIC_STUDIO",
-          fileUrl: safeSketchUrl,
-          fileName: `sketch_${sk.id.slice(0, 8)}.png`,
-          fileSize: 1024 * 512,
-          mimeType: "image/png",
-          uploadedAt: new Date(sk.createdAt).toISOString(),
-          metadata: {
-            cameraName: "AI COMPOSITE",
-            timestamp: new Date(sk.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          },
-        });
-      }
-
-      let mappedStatus: CaseItem["status"] = "Open";
-      if (c.status === "UNDER_INVESTIGATION") mappedStatus = "Under Investigation";
-      else if (c.status === "ARCHIVED") mappedStatus = "Archived";
-      else if (c.status === "CLOSED") mappedStatus = "Closed";
-      else if (c.status === "COLD" || c.status === "ON_HOLD") mappedStatus = "Cold";
-
-      return {
-        id: c.id,
-        caseNumber: c.caseNumber,
-        title: c.title,
-        type: "Transit Crime",
-        location,
-        date: new Date(c.createdAt).toLocaleDateString("en-US", {
-          month: "short",
-          day: "numeric",
-          year: "numeric",
-        }),
-        timestamp: new Date(c.createdAt).toLocaleTimeString("en-US", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-        status: mappedStatus,
-        description: c.description || undefined,
-        assignedTo: c.assignedTo?.name || "Lead Investigator",
-        media,
-      };
-    });
-  } catch (error) {
-    console.error("Failed to query cases from database:", error);
-  }
+    return {
+      id: c.id,
+      caseNumber: c.caseNumber,
+      title: c.title,
+      type: extractedType,
+      location,
+      date: new Date(c.createdAt).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      }),
+      timestamp: new Date(c.createdAt).toLocaleTimeString("en-US", {
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+      status: mappedStatus,
+      description: c.description || undefined,
+      assignedTo: c.assignedTo?.name || "Lead Investigator",
+      media,
+    };
+  });
 
   return (
     <SidebarProvider>
@@ -256,7 +332,6 @@ export default async function CasesPage() {
         </header>
         <div className="flex flex-1 flex-col">
           <div className="flex flex-col gap-6 p-4 sm:p-6 lg:p-8 w-full transition-all duration-400 ease-[cubic-bezier(0.16,1,0.3,1)]">
-            {/* Page Header: Title, Description & Action Button */}
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
                 <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl font-heading">
@@ -278,16 +353,24 @@ export default async function CasesPage() {
               </div>
             </div>
 
-            {/* 4 Case Section Cards */}
             <CaseSectionCards metrics={metrics} />
 
-            {/* Cases Table and Case Details Preview */}
-            <CasesTable initialCases={dbCases} />
+            <CasesTable
+              initialCases={dbCases}
+              totalCount={paginated.total}
+              initialPage={page}
+              pageSize={pageSize}
+              initialFilters={{
+                q: search,
+                status: params.status || null,
+                type: caseType || null,
+                from: params.from || undefined,
+                to: params.to || undefined,
+              }}
+            />
           </div>
         </div>
       </SidebarInset>
     </SidebarProvider>
   );
 }
-
-

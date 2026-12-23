@@ -12,19 +12,12 @@ import { cn } from "@/lib/utils";
 export type { DashboardMetrics };
 
 function RollingNumber({ value }: { value: number }) {
-  const [displayValue, setDisplayValue] = React.useState(value);
   const { ref, inView } = useInView({ triggerOnce: true, threshold: 0.1 });
-
-  React.useEffect(() => {
-    if (inView) {
-      setDisplayValue(value);
-    }
-  }, [inView, value]);
 
   return (
     <span ref={ref} className="inline-block">
       <NumberFlow
-        value={displayValue}
+        value={inView ? value : 0}
         trend={1}
         className="text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-foreground tabular-nums font-heading"
       />
@@ -73,11 +66,7 @@ export function SectionCards({ metrics }: SectionCardsProps) {
   ];
 
   return (
-    <motion.div
-      layout
-      transition={{ layout: { duration: 0.4, ease: [0.16, 1, 0.3, 1] } }}
-      className="grid grid-cols-2 gap-3 sm:gap-4 px-4 sm:px-6 lg:px-8 lg:grid-cols-4 max-w-7xl mx-auto w-full"
-    >
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 px-4 sm:px-6 lg:px-8 lg:grid-cols-4 max-w-7xl mx-auto w-full">
       {cards.map((card, index) => {
         const Icon = card.icon;
         const isNegative = card.change.startsWith("-");
@@ -85,14 +74,12 @@ export function SectionCards({ metrics }: SectionCardsProps) {
         return (
           <motion.div
             key={card.title}
-            layout
-            initial={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{
-              duration: 0.4,
-              delay: index * 0.04,
+              duration: 0.35,
+              delay: index * 0.03,
               ease: [0.16, 1, 0.3, 1],
-              layout: { duration: 0.4, ease: [0.16, 1, 0.3, 1] },
             }}
             className="h-full"
           >
@@ -133,6 +120,6 @@ export function SectionCards({ metrics }: SectionCardsProps) {
           </motion.div>
         );
       })}
-    </motion.div>
+    </div>
   );
 }

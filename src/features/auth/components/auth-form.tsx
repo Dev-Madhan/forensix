@@ -97,25 +97,32 @@ export function Auth1({
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isPending) return;
     setIsPending(true);
 
     const formData = new FormData(e.currentTarget);
     const email = formData.get("email") as string;
     const password = formData.get("password") as string;
 
-    const { data, error } = await authClient.signIn.email({
-      email,
-      password,
-    });
+    try {
+      const { data, error } = await authClient.signIn.email({
+        email,
+        password,
+      });
 
-    if (error) {
-      toast.error(error.message || "Invalid email or password.");
-      setIsPending(false);
-    } else {
+      if (error) {
+        toast.error(error.message || "Invalid email or password.");
+        setIsPending(false);
+        return;
+      }
+
       const firstName = data?.user?.name?.split(" ")[0] || "";
       toast.success(`Welcome back, ${firstName}!`);
+      router.replace("/");
       router.refresh();
-      router.push("/");
+    } catch {
+      toast.error("Authentication request failed. Please try again.");
+      setIsPending(false);
     }
   };
 

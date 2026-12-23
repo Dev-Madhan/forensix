@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import Image from "next/image";
-import { User, ShieldAlert, AlertTriangle, ShieldCheck } from "lucide-react";
+import { User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getSafeStorageUrl } from "@/lib/storage-url";
 
@@ -42,7 +42,11 @@ export function SuspectAvatar({
       .map((part) => part[0]?.toUpperCase())
       .join("") || "S";
 
-  const safeUrl = mugshotUrl ? getSafeStorageUrl(mugshotUrl) : null;
+  const derivativeWidth =
+    size === "sm" || size === "md" ? 128 : size === "lg" ? 256 : 512;
+  const safeUrl = mugshotUrl
+    ? getSafeStorageUrl(mugshotUrl, null, { width: derivativeWidth })
+    : null;
 
   const sizeClasses = {
     sm: "size-8 text-xs",

@@ -176,8 +176,10 @@ export function RecentSketches({ sketches = [] }: RecentSketchesProps) {
 
   const handleDownloadImage = (url: string, filename: string) => {
     try {
+      // Always export the original full-resolution forensic asset (strip preview width param)
+      const originalUrl = url.replace(/[&?]w=\d+/g, "").replace(/\?$/, "");
       const link = document.createElement("a");
-      link.href = url;
+      link.href = originalUrl;
       link.download = filename;
       document.body.appendChild(link);
       link.click();

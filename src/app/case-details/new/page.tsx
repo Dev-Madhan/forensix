@@ -1,5 +1,4 @@
-import { headers } from "next/headers";
-import { auth } from "@/lib/auth";
+import { getSessionUser } from "@/lib/session";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import {
   SidebarInset,
@@ -25,22 +24,15 @@ export const metadata = {
 };
 
 export default async function CaseNewPage() {
-  let user;
-  try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-    if (session?.user) {
-      user = {
-        name: session.user.name,
-        email: session.user.email,
-        avatar: session.user.image || undefined,
-        role: (session.user as { role?: string })?.role || "INVESTIGATOR",
-      };
-    }
-  } catch (err) {
-    console.warn("Session retrieval fallback in new case page:", err);
-  }
+  const sessionUser = await getSessionUser();
+  const user = sessionUser
+    ? {
+        name: sessionUser.name,
+        email: sessionUser.email,
+        avatar: sessionUser.avatar,
+        role: sessionUser.role,
+      }
+    : undefined;
 
   // Pre-generate next suggested case number
   let suggestedCaseNumber = "FX-2026-189";

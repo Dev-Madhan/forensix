@@ -1,12 +1,14 @@
+import "server-only";
+import { cache } from "react";
 import { prisma, withDbRetry } from "@/lib/prisma";
 import { CaseStatus, CasePriority } from "@prisma/client";
 import { notFound } from "next/navigation";
-import crypto from "crypto";
-import { INITIAL_CASES, type CaseItem } from "@/features/cases/types";
 import type { EvidenceItem } from "@/features/cases/components/evidence/types";
-import type { SuspectItem, SuspectStatus, SuspectRole } from "@/features/cases/components/suspects/types";
+import type { SuspectItem } from "@/features/cases/components/suspects/types";
 import type { WitnessItem } from "@/features/cases/witnesses/types";
 import { getSafeStorageUrl } from "@/lib/storage-url";
+import { mapPrismaEvidenceToItem, mapPrismaSuspectToItem } from "@/features/cases/mappers";
+export { mapPrismaEvidenceToItem, mapPrismaSuspectToItem };
 
 export interface CaseAuditLogItem {
   id: string;
@@ -62,172 +64,125 @@ export interface ResolvedCaseDetail {
   }>;
 }
 
-// Normalize DB-stored uppercase/underscore strings to display format
-const SOURCE_MAP: Record<string, "CCTV" | "Crime Scene" | "Investigator" | "Phone Record"> = {
-  CCTV: "CCTV",
-  CRIME_SCENE: "Crime Scene",
-  INVESTIGATOR: "Investigator",
-  PHONE_RECORD: "Phone Record",
-  LAB_ANALYSIS: "Crime Scene",
-  DIGITAL: "Investigator",
-  WITNESS: "Investigator",
+const CASE_DETAIL_INCLUDE = {
+  assignedTo: {
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      image: true,
+      avatarUrl: true,
+    },
+  },
+  evidences: {
+    orderBy: { uploadedAt: "desc" as const },
+    select: {
+      id: true,
+      caseId: true,
+      criminalId: true,
+      title: true,
+      description: true,
+      category: true,
+      source: true,
+      status: true,
+      locationFound: true,
+      fileName: true,
+      storageKey: true,
+      mimeType: true,
+      fileSize: true,
+      sha256Hash: true,
+      fileUrl: true,
+      metadata: true,
+      uploadedBy: true,
+      uploadedAt: true,
+    },
+  },
+  suspects: {
+    orderBy: { addedAt: "desc" as const },
+    select: {
+      id: true,
+      caseId: true,
+      criminalId: true,
+      status: true,
+      role: true,
+      matchConfidence: true,
+      notes: true,
+      addedAt: true,
+      criminal: {
+        select: {
+          id: true,
+          criminalId: true,
+          firstName: true,
+          lastName: true,
+          alias: true,
+          dateOfBirth: true,
+          gender: true,
+          nationality: true,
+          address: true,
+          lastKnownLocation: true,
+          mugshotUrl: true,
+          demographics: true,
+          description: true,
+        },
+      },
+      assignedOfficer: {
+        select: {
+          id: true,
+          name: true,
+          badgeId: true,
+          role: true,
+        },
+      },
+    },
+  },
+  sketches: {
+    orderBy: { createdAt: "desc" as const },
+    select: {
+      id: true,
+      imageUrl: true,
+      description: true,
+      createdAt: true,
+      recognitionResults: {
+        select: {
+          id: true,
+          matchScore: true,
+          status: true,
+          createdAt: true,
+          criminal: {
+            select: {
+              id: true,
+              criminalId: true,
+              firstName: true,
+              lastName: true,
+              mugshotUrl: true,
+              status: true,
+              riskLevel: true,
+            },
+          },
+        },
+      },
+    },
+  },
+  witnesses: {
+    orderBy: { createdAt: "desc" as const },
+    include: {
+      sketches: { select: { id: true } },
+      inquiries: {
+        include: { investigator: { select: { id: true, name: true } } },
+        orderBy: { inquiryDate: "desc" as const },
+      },
+    },
+  },
 };
 
-const STATUS_MAP: Record<string, "Verified" | "Under Review" | "Flagged"> = {
-  VERIFIED: "Verified",
-  UNDER_REVIEW: "Under Review",
-  FLAGGED: "Flagged",
-  PENDING: "Under Review",
-  REJECTED: "Flagged",
-};
-
-export function mapPrismaEvidenceToItem(
-  e: any,
-  uploaderInfo?: { name: string; avatar: string | null; initials: string }
-): EvidenceItem {
-  const meta = (e.metadata as Record<string, any>) || {};
-  const ext = (e.fileName || "").split(".").pop()?.toLowerCase() || "";
-  const isVideo = e.mimeType?.startsWith("video/") || ["mp4", "mkv", "avi", "mov", "webm"].includes(ext);
-  const isAudio = e.mimeType?.startsWith("audio/") || ["mp3", "wav", "m4a", "ogg"].includes(ext);
-  const isImage = e.mimeType?.startsWith("image/") || ["jpg", "jpeg", "png", "webp", "gif"].includes(ext);
-
-  let type: "Video" | "Image" | "Document" | "Audio" = "Document";
-  if (isVideo) type = "Video";
-  else if (isImage) type = "Image";
-  else if (isAudio) type = "Audio";
-
-  let thumbnailType: EvidenceItem["thumbnailType"] = "document";
-  if (type === "Video") thumbnailType = "cctv";
-  else if (type === "Audio") thumbnailType = "audio";
-  else if (type === "Image") {
-    const lowerName = (e.fileName || "").toLowerCase();
-    if (lowerName.includes("fingerprint")) thumbnailType = "fingerprint";
-    else if (lowerName.includes("weapon")) thumbnailType = "weapon";
-    else thumbnailType = "cctv";
-  }
-
-  const dt = new Date(e.uploadedAt || e.createdAt);
-
-  // Guard fileSize against null/zero to avoid NaN
-  const rawSize = typeof e.fileSize === "number" && e.fileSize > 0 ? e.fileSize : 0;
-  const fileSize =
-    rawSize === 0
-      ? "Unknown"
-      : rawSize > 1024 * 1024
-      ? `${(rawSize / (1024 * 1024)).toFixed(1)} MB`
-      : `${Math.round(rawSize / 1024)} KB`;
-
-  // Normalize source: DB stores "CRIME_SCENE", display needs "Crime Scene"
-  const rawSource = (e.source || "").toString().trim().toUpperCase().replace(/\s+/g, "_");
-  const normalizedSource: "CCTV" | "Crime Scene" | "Investigator" | "Phone Record" =
-    SOURCE_MAP[rawSource] ?? "Crime Scene";
-
-  // Normalize status: DB stores "VERIFIED", display needs "Verified"
-  const rawStatus = (e.status || "").toString().trim().toUpperCase().replace(/\s+/g, "_");
-  const normalizedStatus: "Verified" | "Under Review" | "Flagged" =
-    STATUS_MAP[rawStatus] ?? "Verified";
-
-  const rawAuthorName =
-    uploaderInfo?.name ||
-    (e.uploadedBy && e.uploadedBy.length < 50 && !e.uploadedBy.includes("-")
-      ? e.uploadedBy
-      : "Investigator");
-  const evInitials =
-    uploaderInfo?.initials ||
-    (rawAuthorName
-      .split(" ")
-      .map((n: string) => n[0])
-      .filter(Boolean)
-      .join("")
-      .toUpperCase()
-      .slice(0, 2) || "IN");
-
-  return {
-    id: e.id,
-    name: e.title || e.fileName,
-    description: e.description || e.fileName,
-    type,
-    source: normalizedSource,
-    addedBy: {
-      name: rawAuthorName,
-      avatar: uploaderInfo?.avatar || undefined,
-      initials: evInitials,
-    },
-    dateAdded: dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-    timeAdded: dt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true }),
-    status: normalizedStatus,
-    fileSize,
-    hash: e.sha256Hash ? `${e.sha256Hash.slice(0, 4)}...${e.sha256Hash.slice(-4)}` : "sha256",
-    location: e.locationFound || `/evidence/${e.storageKey}`,
-    thumbnailType,
-    previewImage:
-      getSafeStorageUrl(
-        e.storageKey || e.fileUrl,
-        type === "Video"
-          ? "/images/evidence/cctv_footage_01.jpg"
-          : "/images/evidence/cctv_footage_01.jpg"
-      ) || "/images/evidence/cctv_footage_01.jpg",
-    camId: meta.camId || undefined,
-    timestamp: dt.toISOString().slice(0, 19).replace("T", " "),
-    fullDescription: e.description || e.fileName,
-    aiAnalysis: meta.aiAnalysis || {
-      score: 88,
-      title: "Forensic Integrity Verified",
-      subtitle: "File verified with cryptographic SHA-256 integrity in Tigris vault.",
-      attributes: ["Integrity Validated", "Chain-of-Custody Logged", "Exif Preserved"],
-    },
-  };
-}
-
-export function mapPrismaSuspectToItem(s: any, idx?: number): SuspectItem {
-  const c = s.criminal || {};
-  const demo = (c.demographics as Record<string, any>) || {};
-  const dt = new Date(s.addedAt || s.createdAt || new Date());
-
-  let status: SuspectStatus = "Person of Interest";
-  if (s.status === "PRIMARY_SUSPECT") status = "Primary Suspect";
-  else if (s.status === "CLEARED") status = "Cleared";
-
-  let role: SuspectRole = "Under Investigation";
-  if (s.role === "DIRECT_INVOLVEMENT") role = "Direct Involvement";
-  else if (s.role === "POSSIBLE_ASSOCIATE") role = "Possible Associate";
-  else if (s.role === "ACCOMPLICE") role = "Accomplice";
-  else if (s.role === "INFORMANT") role = "Informant";
-  else if (s.role === "WITNESS") role = "Witness";
-
-  return {
-    id: s.id,
-    criminalId: c.id,
-    databaseId: c.criminalId,
-    numberIndex: String((idx ?? 0) + 1).padStart(2, "0"),
-    name: `${c.firstName || ""} ${c.lastName || ""}`.trim() || "Unidentified Suspect",
-    alias: c.alias ? `"${c.alias}"` : "None",
-    photo: getSafeStorageUrl(c.mugshotUrl) || "/images/suspects/arun-prakash.jpg",
-    status,
-    role,
-    matchConfidence: Math.round(s.matchConfidence || 85),
-    lastSeenDate: dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-    lastSeenTime: dt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true }),
-    dob: c.dateOfBirth ? new Date(c.dateOfBirth).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : undefined,
-    gender: c.gender || demo.gender || "Unspecified",
-    nationality: c.nationality || "Indian",
-    knownAddresses: c.address || c.lastKnownLocation || "Unknown",
-    height: demo.height || "5'10\"",
-    build: demo.build || "Medium",
-    complexion: demo.complexion || "Wheatish",
-    hairColor: demo.hairColor || "Black",
-    eyeColor: demo.eyeColor || "Dark Brown",
-    identifyingMarks: demo.distinctiveMarks || "None reported",
-    notes: s.notes || c.description || undefined,
-  };
-}
-
-export async function resolveCaseBySlug(slug: string): Promise<ResolvedCaseDetail> {
+export const resolveCaseBySlug = cache(async function resolveCaseBySlug(
+  slug: string
+): Promise<ResolvedCaseDetail> {
   const decodedSlug = decodeURIComponent(slug).trim();
 
-  // 1. Database lookup by ID or CaseNumber with deep relation queries
+  // 1. Database lookup by ID or CaseNumber with explicit minimal projections
   try {
-    let dbCase = await withDbRetry(async () => {
+    const dbCase = await withDbRetry(async () => {
       let found = await prisma.case.findFirst({
         where: {
           OR: [
@@ -235,87 +190,13 @@ export async function resolveCaseBySlug(slug: string): Promise<ResolvedCaseDetai
             { caseNumber: { equals: decodedSlug, mode: "insensitive" } },
           ],
         },
-        include: {
-          assignedTo: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              image: true,
-              avatarUrl: true,
-            },
-          },
-          evidences: {
-            orderBy: { uploadedAt: "desc" },
-            include: { criminal: true },
-          },
-          suspects: {
-            orderBy: { addedAt: "desc" },
-            include: {
-              criminal: {
-                include: { records: true },
-              },
-              assignedOfficer: true,
-            },
-          },
-          sketches: {
-            orderBy: { createdAt: "desc" },
-            include: { recognitionResults: { include: { criminal: true } } },
-          },
-          witnesses: {
-            orderBy: { createdAt: "desc" },
-            include: {
-              sketches: { select: { id: true } },
-              inquiries: {
-                include: { investigator: { select: { id: true, name: true } } },
-                orderBy: { inquiryDate: "desc" },
-              },
-            },
-          },
-        },
+        include: CASE_DETAIL_INCLUDE,
       });
 
       if (!found) {
         found = await prisma.case.findFirst({
           orderBy: { createdAt: "desc" },
-          include: {
-            assignedTo: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-                image: true,
-                avatarUrl: true,
-              },
-            },
-            evidences: {
-              orderBy: { uploadedAt: "desc" },
-              include: { criminal: true },
-            },
-            suspects: {
-              orderBy: { addedAt: "desc" },
-              include: {
-                criminal: {
-                  include: { records: true },
-                },
-                assignedOfficer: true,
-              },
-            },
-            sketches: {
-              orderBy: { createdAt: "desc" },
-              include: { recognitionResults: { include: { criminal: true } } },
-            },
-            witnesses: {
-              orderBy: { createdAt: "desc" },
-              include: {
-                sketches: { select: { id: true } },
-                inquiries: {
-                  include: { investigator: { select: { id: true, name: true } } },
-                  orderBy: { inquiryDate: "desc" },
-                },
-              },
-            },
-          },
+          include: CASE_DETAIL_INCLUDE,
         });
       }
       return found;
@@ -344,7 +225,16 @@ export async function resolveCaseBySlug(slug: string): Promise<ResolvedCaseDetai
             { details: { path: ["caseNumber"], equals: dbCase.caseNumber } },
           ],
         },
-        include: { user: true },
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              image: true,
+              avatarUrl: true,
+            },
+          },
+        },
         orderBy: { createdAt: "desc" },
         take: 60,
       });
@@ -607,7 +497,7 @@ export async function resolveCaseBySlug(slug: string): Promise<ResolvedCaseDetai
       auditLogs: auditLogItems,
       sketches: (dbCase.sketches || []).map((sk: any) => ({
         id: sk.id,
-        imageUrl: sk.imageUrl,
+        imageUrl: getSafeStorageUrl(sk.imageUrl, "/images/sketches/sketch-01.jpg", { width: 512 }) || sk.imageUrl,
         description: sk.description,
         createdAt: sk.createdAt.toISOString(),
         recognitionResults: sk.recognitionResults || [],
@@ -618,4 +508,4 @@ export async function resolveCaseBySlug(slug: string): Promise<ResolvedCaseDetai
   }
 
   notFound();
-}
+});

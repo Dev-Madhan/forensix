@@ -41,7 +41,7 @@ import {
   tigrisEvidenceValidator,
 } from "@/lib/evidence-upload-config";
 import { uploadEvidence } from "@/features/evidence/actions";
-import { mapPrismaEvidenceToItem } from "@/features/cases/resolve-case";
+import { mapPrismaEvidenceToItem } from "@/features/cases/mappers";
 import type { EvidenceItem, EvidenceType, EvidenceSource } from "./types";
 
 interface EvidenceUploadDialogProps {

@@ -164,6 +164,12 @@ model Case {
   suspects     CaseSuspect[]
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
+
+  @@index([assignedToId])
+  @@index([priority])
+  @@index([createdAt])
+  @@index([status, createdAt])
+  @@index([status, updatedAt])
 }
 
 model Witness {
@@ -269,6 +275,10 @@ model Sketch {
   recognitionResults RecognitionResult[]
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
+
+  @@index([caseId])
+  @@index([witnessId])
+  @@index([createdAt])
 }
 
 model Criminal {
@@ -303,7 +313,9 @@ model Criminal {
 
   @@index([status])
   @@index([riskLevel])
+  @@index([status, riskLevel])
   @@index([createdAt])
+  @@index([updatedAt])
   @@index([lastName, firstName])
 }
 
@@ -381,6 +393,11 @@ model RecognitionResult {
   criminal   Criminal    @relation(fields: [criminalId], references: [id], onDelete: Cascade)
   createdAt  DateTime    @default(now())
   updatedAt  DateTime    @updatedAt
+
+  @@index([sketchId])
+  @@index([criminalId])
+  @@index([status])
+  @@index([createdAt])
 }
 
 model Report {
@@ -394,6 +411,10 @@ model Report {
   author    User     @relation("ReportAuthor", fields: [authorId], references: [id])
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@index([caseId])
+  @@index([authorId])
+  @@index([createdAt])
 }
 
 model Evidence {
@@ -421,8 +442,11 @@ model Evidence {
   criminal Criminal? @relation("CriminalEvidence", fields: [criminalId], references: [id], onDelete: SetNull)
 
   @@index([caseId])
+  @@index([caseId, uploadedAt])
+  @@index([criminalId])
   @@index([category])
   @@index([status])
+  @@index([uploadedAt])
 }
 
 model AuditLog {
@@ -434,6 +458,11 @@ model AuditLog {
   userId     String?
   user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
   createdAt  DateTime @default(now())
+
+  @@index([entityId])
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@index([createdAt])
 }
 
 model Session {
@@ -449,6 +478,7 @@ model Session {
 
   @@unique([token])
   @@index([userId])
+  @@index([expiresAt])
   @@map("session")
 }
 
@@ -496,4 +526,7 @@ model GenerationJob {
   caseId    String?          // Optional: link to Case if generated within a case
   createdAt DateTime         @default(now())
   updatedAt DateTime         @updatedAt
+
+  @@index([status, createdAt])
+  @@index([caseId])
 }

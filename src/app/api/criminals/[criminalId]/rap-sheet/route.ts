@@ -1,11 +1,10 @@
 import fs from "fs";
 import path from "path";
 import { NextResponse } from "next/server";
-import { headers } from "next/headers";
 import React from "react";
 import { renderToBuffer } from "@react-pdf/renderer";
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
+import { getServerSession } from "@/lib/session";
 import { extractTigrisStorageKey } from "@/lib/storage-url";
 import { tigris, TIGRIS_BUCKET } from "@/lib/tigris";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
@@ -91,35 +90,38 @@ function escapeCsvField(val: unknown): string {
   return `"${str}"`;
 }
 
+interface OverrideRapSheetRecord {
+  caseId?: string;
+  courtCaseNumber?: string;
+  offenceType?: string;
+  description?: string;
+  date?: string;
+  incidentDate?: string | Date;
+  location?: string;
+  courtName?: string;
+  status?: string;
+  outcome?: string | null;
+  sentenceDetails?: string | null;
+}
+
 async function handleRapSheetRequest(
   criminalId: string,
   options: {
     format?: string;
-    overrideRecords?: any[];
+    overrideRecords?: OverrideRapSheetRecord[];
     overrideFullName?: string;
   }
 ) {
-  // 1. Authenticate session
-  let sessionUser = {
-    name: "Authorized Investigator",
-    badgeId: "FX-INVESTIGATOR",
-    role: "INVESTIGATOR",
-  };
-
-  try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-    if (session?.user) {
-      sessionUser = {
-        name: session.user.name || "Authorized Investigator",
-        badgeId: (session.user as any)?.badgeId || "REG-FORENSIX",
-        role: (session.user as any)?.role || "INVESTIGATOR",
-      };
-    }
-  } catch (err) {
-    console.warn("Session retrieval fallback in rap sheet generation:", err);
+  // 1. Require authenticated session
+  const session = await getServerSession();
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const sessionUser = {
+    name: session.user.name || "Authorized Investigator",
+    badgeId: (session.user as { badgeId?: string })?.badgeId || "REG-FORENSIX",
+    role: (session.user as { role?: string })?.role || "INVESTIGATOR",
+  };
 
   // 2. Retrieve criminal profile
   const criminal = await prisma.criminal.findFirst({
@@ -150,7 +152,7 @@ async function handleRapSheetRequest(
     return NextResponse.json({ error: "Criminal record not found" }, { status: 404 });
   }
 
-  const demographics = (criminal.demographics as Record<string, any>) || {};
+  const demographics = (criminal.demographics as Record<string, unknown>) || {};
   const fullName =
     options.overrideFullName || `${criminal.firstName} ${criminal.lastName}`.trim();
   const safeName = fullName.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -169,7 +171,7 @@ async function handleRapSheetRequest(
   }> = [];
 
   if (Array.isArray(options.overrideRecords) && options.overrideRecords.length > 0) {
-    compiledRecords = options.overrideRecords.map((r: any) => ({
+    compiledRecords = options.overrideRecords.map((r: OverrideRapSheetRecord) => ({
       caseId: r.caseId || r.courtCaseNumber || "FX-PENDING",
       offenceType: r.offenceType || "Robbery",
       description: r.description || "Judicial offense on remand",
@@ -308,7 +310,7 @@ async function handleRapSheetRequest(
   if (criminal.dateOfBirth) {
     const diffMs = Date.now() - new Date(criminal.dateOfBirth).getTime();
     computedAge = Math.floor(diffMs / (1000 * 60 * 60 * 24 * 365.25));
-  } else if (demographics.age) {
+  } else if (typeof demographics.age === "string" || typeof demographics.age === "number") {
     computedAge = demographics.age;
   }
 
@@ -346,14 +348,17 @@ async function handleRapSheetRequest(
           })
         : null,
       age: computedAge,
-      gender: criminal.gender || demographics.gender || "Unspecified",
-      nationality: criminal.nationality || demographics.nationality || "Indian",
+      gender: criminal.gender || (typeof demographics.gender === "string" ? demographics.gender : "Unspecified"),
+      nationality: criminal.nationality || (typeof demographics.nationality === "string" ? demographics.nationality : "Indian"),
       lastKnownLocation: criminal.lastKnownLocation || "Chennai, TN",
-      address: criminal.address || demographics.address || "Chennai Jurisdiction",
+      address: criminal.address || (typeof demographics.address === "string" ? demographics.address : "Chennai Jurisdiction"),
       demographics: {
-        identifyingMarks: demographics.identifyingMarks || demographics.scarsOrMarks || "None documented",
-        occupation: demographics.occupation || "Not Specified",
-        bloodGroup: demographics.bloodGroup || "O+",
+        identifyingMarks:
+          (typeof demographics.identifyingMarks === "string" && demographics.identifyingMarks) ||
+          (typeof demographics.scarsOrMarks === "string" && demographics.scarsOrMarks) ||
+          "None documented",
+        occupation: typeof demographics.occupation === "string" ? demographics.occupation : "Not Specified",
+        bloodGroup: typeof demographics.bloodGroup === "string" ? demographics.bloodGroup : "O+",
       },
       biometrics: {
         fingerprintStatus: criminal.fingerprintScanUrl ? "AFIS Enrolled & Verified" : "Not Enrolled",
@@ -378,7 +383,7 @@ async function handleRapSheetRequest(
 
   // 10. Render Rap Sheet PDF to Buffer
   const pdfBuffer = await renderToBuffer(
-    React.createElement(CriminalRapSheetDocument, { data: rapSheetData }) as any
+    React.createElement(CriminalRapSheetDocument, { data: rapSheetData }) as React.ReactElement<Record<string, unknown>>
   );
 
   // 11. Write Audit Log

@@ -1,8 +1,10 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter, usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
 import { format } from "date-fns";
 import type { DateRange } from "react-day-picker";
@@ -61,8 +63,12 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { getSafeStorageUrl } from "@/lib/storage-url";
-import { EvidenceUploadDialog } from "./evidence/evidence-upload-dialog";
 import { INITIAL_CASES, type CaseItem, type CaseMediaItem } from "@/features/cases/types";
+
+const EvidenceUploadDialog = dynamic(
+  () => import("./evidence/evidence-upload-dialog").then((mod) => mod.EvidenceUploadDialog),
+  { ssr: false }
+);
 export { INITIAL_CASES, type CaseItem, type CaseMediaItem };
 
 const MotionTableBody = motion.create(TableBody);
@@ -149,14 +155,36 @@ function CaseRowActions({
 
 interface CasesTableProps {
   initialCases?: CaseItem[];
+  totalCount?: number;
+  initialPage?: number;
+  pageSize?: number;
+  initialFilters?: {
+    q?: string;
+    status?: string | null;
+    type?: string | null;
+    from?: string;
+    to?: string;
+  };
 }
 
-export function CasesTable({ initialCases = [] }: CasesTableProps) {
-  // Use pure database cases directly with live local update capabilities
+export function CasesTable({
+  initialCases = [],
+  totalCount: serverTotalCount,
+  initialPage = 1,
+  pageSize: propPageSize = 10,
+  initialFilters,
+}: CasesTableProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const [isPending, startTransition] = React.useTransition();
+
+  // Keep local state synchronized with server-paginated results while supporting live media additions
+  const [prevInitial, setPrevInitial] = React.useState(initialCases);
   const [localCases, setLocalCases] = React.useState<CaseItem[]>(initialCases);
-  React.useEffect(() => {
+  if (initialCases !== prevInitial) {
+    setPrevInitial(initialCases);
     setLocalCases(initialCases);
-  }, [initialCases]);
+  }
 
   const allCases = localCases;
 
@@ -176,11 +204,18 @@ export function CasesTable({ initialCases = [] }: CasesTableProps) {
     );
   };
 
-  // Filter states
-  const [searchTerm, setSearchTerm] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState<string | null>(null);
-  const [typeFilter, setTypeFilter] = React.useState<string | null>(null);
-  const [dateRange, setDateRange] = React.useState<DateRange | undefined>(undefined);
+  // Filter states initialized from URL-backed server props
+  const [searchTerm, setSearchTerm] = React.useState(initialFilters?.q || "");
+  const [statusFilter, setStatusFilter] = React.useState<string | null>(initialFilters?.status || null);
+  const [typeFilter, setTypeFilter] = React.useState<string | null>(initialFilters?.type || null);
+  const [dateRange, setDateRange] = React.useState<DateRange | undefined>(() => {
+    const from = initialFilters?.from ? new Date(initialFilters.from) : undefined;
+    const to = initialFilters?.to ? new Date(initialFilters.to) : undefined;
+    if (from && !Number.isNaN(from.getTime())) {
+      return { from, to: to && !Number.isNaN(to.getTime()) ? to : undefined };
+    }
+    return undefined;
+  });
   const [hoveredStatus, setHoveredStatus] = React.useState<string | null>(null);
   const [hoveredType, setHoveredType] = React.useState<string | null>(null);
 
@@ -197,57 +232,72 @@ export function CasesTable({ initialCases = [] }: CasesTableProps) {
     allCases[0] ||
     null;
 
-  // Pagination state
-  const [currentPage, setCurrentPage] = React.useState(1);
-  const pageSize = 10;
+  // Server-backed pagination state
+  const [prevPage, setPrevPage] = React.useState(initialPage);
+  const [currentPage, setCurrentPage] = React.useState(initialPage);
+  if (initialPage !== prevPage) {
+    setPrevPage(initialPage);
+    setCurrentPage(initialPage);
+  }
+  const pageSize = propPageSize || 10;
 
-  // Filter logic
-  const filteredCases = React.useMemo(() => {
-    return allCases.filter((item) => {
-      // Search term filter
-      if (searchTerm.trim()) {
-        const query = searchTerm.toLowerCase();
-        const matchesTitle = item.title.toLowerCase().includes(query);
-        const matchesNumber = item.caseNumber.toLowerCase().includes(query);
-        const matchesLocation = item.location.toLowerCase().includes(query);
-        const matchesType = item.type.toLowerCase().includes(query);
-        const matchesSuspect = item.assignedTo?.toLowerCase().includes(query);
-        if (!matchesTitle && !matchesNumber && !matchesLocation && !matchesType && !matchesSuspect) {
-          return false;
-        }
-      }
+  // Push URL query changes through Next.js App Router (debounced 300ms for search).
+  // Tracks latest query signature so stale responses cannot overwrite newer filters.
+  const isFirstRenderRef = React.useRef(true);
+  const latestQueryRef = React.useRef("");
 
-      // Status filter
-      if (statusFilter && statusFilter !== "ALL") {
-        if (item.status.toLowerCase() !== statusFilter.toLowerCase()) {
-          return false;
-        }
-      }
+  const navigateWithFilters = React.useCallback(
+    (next: {
+      q: string;
+      status: string | null;
+      type: string | null;
+      dateRange?: DateRange;
+      page: number;
+    }) => {
+      const qs = new URLSearchParams();
+      if (next.q.trim()) qs.set("q", next.q.trim());
+      if (next.status && next.status !== "ALL") qs.set("status", next.status);
+      if (next.type && next.type !== "ALL") qs.set("type", next.type);
+      if (next.dateRange?.from) qs.set("from", next.dateRange.from.toISOString().slice(0, 10));
+      if (next.dateRange?.to) qs.set("to", next.dateRange.to.toISOString().slice(0, 10));
+      if (next.page > 1) qs.set("page", String(next.page));
+      if (pageSize !== 10) qs.set("pageSize", String(pageSize));
+      const queryString = qs.toString();
+      const targetUrl = queryString ? `${pathname}?${queryString}` : pathname;
+      if (targetUrl === latestQueryRef.current) return;
+      latestQueryRef.current = targetUrl;
+      startTransition(() => {
+        router.replace(targetUrl, { scroll: false });
+      });
+    },
+    [pathname, pageSize, router]
+  );
 
-      // Type filter
-      if (typeFilter && typeFilter !== "ALL") {
-        if (item.type.toLowerCase() !== typeFilter.toLowerCase()) {
-          return false;
-        }
-      }
+  React.useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      navigateWithFilters({
+        q: searchTerm,
+        status: statusFilter,
+        type: typeFilter,
+        dateRange,
+        page: currentPage,
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm, statusFilter, typeFilter, dateRange, currentPage, navigateWithFilters]);
 
-      // Date range filter
-      if (dateRange?.from) {
-        const itemDate = new Date(item.date);
-        if (isNaN(itemDate.getTime())) return true;
-        if (itemDate < dateRange.from) return false;
-        if (dateRange.to && itemDate > dateRange.to) return false;
-      }
-
-      return true;
-    });
-  }, [allCases, searchTerm, statusFilter, typeFilter, dateRange]);
-
-  // Pagination calculations
-  const totalItems = filteredCases.length;
+  // Pagination uses authoritative server totalCount over the entire filtered DB dataset
+  const isServerPaginated = serverTotalCount !== undefined;
+  const totalItems = isServerPaginated ? serverTotalCount : allCases.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const startIndex = (currentPage - 1) * pageSize;
-  const currentCases = filteredCases.slice(startIndex, startIndex + pageSize);
+  const currentCases = isServerPaginated
+    ? allCases
+    : allCases.slice(startIndex, startIndex + pageSize);
 
   // Selection handlers
   const isAllSelected =
@@ -552,7 +602,13 @@ export function CasesTable({ initialCases = [] }: CasesTableProps) {
         </div>
 
         {/* 2. Table Container with border-2 */}
-        <div className="rounded-xl border-2 border-border bg-card/40 overflow-hidden shadow-xs [&>div]:overflow-x-auto [&>div]:scrollbar-none [&>div::-webkit-scrollbar]:hidden">
+        <div
+          aria-busy={isPending}
+          className={cn(
+            "rounded-xl border-2 border-border bg-card/40 overflow-hidden shadow-xs [&>div]:overflow-x-auto [&>div]:scrollbar-none [&>div::-webkit-scrollbar]:hidden transition-opacity duration-150",
+            isPending && "opacity-65"
+          )}
+        >
           <Table>
             <TableHeader className="bg-card/70 border-b-2 border-border/60">
               <TableRow className="hover:bg-transparent">

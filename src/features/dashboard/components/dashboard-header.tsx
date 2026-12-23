@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { authClient } from "@/lib/auth-client";
 import { DateRangePicker } from "@/components/shared/date-range-picker";
 
 interface DashboardHeaderProps {
@@ -10,8 +9,7 @@ interface DashboardHeaderProps {
 }
 
 export function DashboardHeader({ initialUserName, isConnected }: DashboardHeaderProps) {
-  const { data: session } = authClient.useSession();
-  const userName = session?.user?.name || initialUserName || "Investigator";
+  const userName = initialUserName || "Investigator";
 
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full">

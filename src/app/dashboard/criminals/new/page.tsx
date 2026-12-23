@@ -1,6 +1,5 @@
-import { headers } from "next/headers";
 import Link from "next/link";
-import { auth } from "@/lib/auth";
+import { getSessionUser } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import {
@@ -27,22 +26,15 @@ export const metadata = {
 };
 
 export default async function NewCriminalPage() {
-  let user;
-  try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-    if (session?.user) {
-      user = {
-        name: session.user.name,
-        email: session.user.email,
-        avatar: session.user.image || undefined,
-        role: (session.user as { role?: string })?.role || "INVESTIGATOR",
-      };
-    }
-  } catch (err) {
-    console.warn("Session retrieval fallback in new criminal page:", err);
-  }
+  const sessionUser = await getSessionUser();
+  const user = sessionUser
+    ? {
+        name: sessionUser.name,
+        email: sessionUser.email,
+        avatar: sessionUser.avatar,
+        role: sessionUser.role,
+      }
+    : undefined;
 
   // Pre-generate next suggested Criminal ID
   let suggestedCriminalId = "CR-2026-104";

@@ -1,5 +1,4 @@
-import { headers } from "next/headers";
-import { auth } from "@/lib/auth";
+import { getSessionUser } from "@/lib/session";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import {
   SidebarInset,
@@ -28,24 +27,19 @@ export default async function CaseDetailsSlugPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const caseData = await resolveCaseBySlug(slug);
+  const [caseData, sessionUser] = await Promise.all([
+    resolveCaseBySlug(slug),
+    getSessionUser(),
+  ]);
 
-  let user;
-  try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-    if (session?.user) {
-      user = {
-        name: session.user.name,
-        email: session.user.email,
-        avatar: session.user.image || undefined,
-        role: (session.user as { role?: string })?.role || "INVESTIGATOR",
-      };
-    }
-  } catch (err) {
-    console.warn("Session retrieval fallback:", err);
-  }
+  const user = sessionUser
+    ? {
+        name: sessionUser.name,
+        email: sessionUser.email,
+        avatar: sessionUser.avatar,
+        role: sessionUser.role,
+      }
+    : undefined;
 
   return (
     <SidebarProvider>

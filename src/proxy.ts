@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getSessionCookie } from "better-auth/cookies";
 import { auth } from "@/lib/auth";
 
 // Routes that require authentication
-const PROTECTED_ROUTES = ["/dashboard", "/cases", "/criminals", "/sketch", "/admin", "/profile", "/settings"];
+const PROTECTED_ROUTES = ["/dashboard", "/cases", "/case-details", "/criminals", "/sketch", "/admin", "/profile", "/settings"];
 
 // Routes only for unauthenticated users
 const AUTH_ROUTES = ["/auth", "/signup"];
@@ -10,11 +11,18 @@ const AUTH_ROUTES = ["/auth", "/signup"];
 // Admin-only routes
 const ADMIN_ROUTES = ["/admin"];
 
+function withPathnameHeader(request: NextRequest, pathname: string): NextResponse {
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-forensix-pathname", pathname);
+  return NextResponse.next({
+    request: { headers: requestHeaders },
+  });
+}
+
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const { pathname } = request.nextUrl;
   const appUrl = request.nextUrl.origin;
 
-  // Check if route is protected or auth-only
   const isProtected = PROTECTED_ROUTES.some(
     (route) => pathname === route || pathname.startsWith(`${route}/`)
   );
@@ -22,11 +30,26 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     (route) => pathname === route || pathname.startsWith(`${route}/`)
   );
 
+  // Public non-auth routes pass straight through with pathname header (no DB/session hit)
   if (!isProtected && !isAuthRoute) {
-    return NextResponse.next();
+    return withPathnameHeader(request, pathname);
   }
 
-  // Fetch session from Better Auth — single call, reuse result for all checks
+  // Fast optimistic cookie check avoids DB/crypto work when unauthenticated visitors
+  // hit /auth, /signup, or protected routes with no session cookie.
+  const sessionCookie = getSessionCookie(request);
+
+  if (!sessionCookie) {
+    if (isProtected) {
+      const loginUrl = new URL("/auth", appUrl);
+      loginUrl.searchParams.set("callbackUrl", pathname);
+      return NextResponse.redirect(loginUrl);
+    }
+    // Unauthenticated user visiting /auth or /signup — render immediately
+    return withPathnameHeader(request, pathname);
+  }
+
+  // Session cookie exists — verify via Better Auth (served from encrypted cookieCache when warm)
   let session = null;
   let user = null;
   try {
@@ -37,19 +60,16 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     console.error("[Proxy] Session check error:", error);
   }
 
-  // Unauthenticated user trying to access protected route
   if (isProtected && !session) {
     const loginUrl = new URL("/auth", appUrl);
     loginUrl.searchParams.set("callbackUrl", pathname);
     return NextResponse.redirect(loginUrl);
   }
 
-  // Authenticated user trying to access auth routes
   if (isAuthRoute && session) {
     return NextResponse.redirect(new URL("/", appUrl));
   }
 
-  // Admin-only route authorization check
   if (
     session &&
     user &&
@@ -62,7 +82,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     }
   }
 
-  return NextResponse.next();
+  return withPathnameHeader(request, pathname);
 }
 
 export const config = {

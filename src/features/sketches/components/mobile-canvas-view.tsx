@@ -19,7 +19,6 @@ import {
 import { motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { useSketch } from "./sketch-context";
-import { ConcentricRings } from "@/components/ui/concentric-rings";
 import {
   CranialAnchorPoints,
   OVAL_ARCHETYPE,
@@ -75,17 +74,30 @@ export function MobileCanvasView() {
   const [aiStatus, setAiStatus] = React.useState<"checking" | "online" | "offline">("checking");
   React.useEffect(() => {
     let isMounted = true;
+    let activeController: AbortController | null = null;
     const checkHealth = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
       try {
-        const res = await fetch("/api/ai/health", { cache: "no-store" });
+        const res = await fetch("/api/ai/health", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         if (isMounted) setAiStatus(res.ok ? "online" : "offline");
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         if (isMounted) setAiStatus("offline");
       }
     };
     checkHealth();
-    const interval = setInterval(checkHealth, 30000);
-    return () => { isMounted = false; clearInterval(interval); };
+    const interval = setInterval(checkHealth, 60000);
+    return () => {
+      isMounted = false;
+      activeController?.abort();
+      clearInterval(interval);
+    };
   }, []);
 
   // Single-finger pan

@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useRef, useEffect } from 'react'
+import Image from 'next/image'
 import { motion, useReducedMotion, type Variants } from 'motion/react'
 import { gsap } from 'gsap'
 import { Search } from 'lucide-react'
@@ -214,10 +215,13 @@ export function Hero({
           'opacity-85',
         )}
       >
-        <img
+        <Image
           src={heroImage}
           alt={heroAlt}
-          decoding="async"
+          width={1280}
+          height={549}
+          priority
+          sizes="(max-width: 768px) 100vw, (max-width: 1200px) 92vw, 1152px"
           className={cn('w-full object-cover object-center', vs.imageAspect)}
         />
       </div>
