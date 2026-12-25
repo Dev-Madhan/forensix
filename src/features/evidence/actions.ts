@@ -9,6 +9,7 @@ import { PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import crypto from "crypto";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { CACHE_TAGS } from "@/lib/cache-tags";
+import { broadcastForensicEvent } from "@/lib/forensic-events";
 import { tigrisEvidenceValidator, getFileCategory } from "@/lib/evidence-upload-config";
 
 export async function uploadEvidence(formData: FormData) {
@@ -28,7 +29,14 @@ export async function uploadEvidence(formData: FormData) {
     const description = (formData.get("description") as string)?.trim() || null;
     const categoryInput = (formData.get("category") as string)?.trim();
     const source = (formData.get("source") as string)?.trim() || "CRIME_SCENE";
-    const status = (formData.get("status") as string)?.trim() || "VERIFIED";
+    const requestedStatus = (formData.get("status") as string)?.trim().toUpperCase();
+    const userRole = ((session.user as { role?: string }).role || "OFFICER").toUpperCase();
+    const status =
+      requestedStatus === "VERIFIED" && (userRole === "ADMIN" || userRole === "INVESTIGATOR")
+        ? "VERIFIED"
+        : requestedStatus === "UNDER_REVIEW"
+        ? "UNDER_REVIEW"
+        : "PENDING";
     const locationFound = (formData.get("locationFound") as string)?.trim() || null;
     const criminalId = (formData.get("criminalId") as string)?.trim() || null;
 
@@ -113,10 +121,20 @@ export async function uploadEvidence(formData: FormData) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    // Calculate SHA-256 for cryptographic chain of custody
+    // Calculate SHA-256 for cryptographic chain of custody & duplicate check
     const hashSum = crypto.createHash("sha256");
     hashSum.update(buffer);
     const sha256Hash = hashSum.digest("hex");
+
+    const duplicate = await prisma.evidence.findFirst({
+      where: { caseId: targetCase.id, sha256Hash },
+      select: { id: true, title: true, fileName: true },
+    });
+    if (duplicate) {
+      return {
+        error: `Duplicate evidence already registered in ${targetCase.caseNumber}: "${duplicate.title || duplicate.fileName}".`,
+      };
+    }
 
     // Secure Storage Key in Tigris S3
     const safeFileName = file.name.replace(/[^a-zA-Z0-9.-]/g, "_");
@@ -137,36 +155,43 @@ export async function uploadEvidence(formData: FormData) {
       })
     );
 
+    // Create Database Record with rollback of orphaned storage object on failure
+    let evidence;
+    try {
+      evidence = await prisma.evidence.create({
+        data: {
+          id: evidenceId,
+          caseId: targetCase.id,
+          criminalId: resolvedCriminalDbId || undefined,
+          title,
+          description,
+          category: detectedCategory,
+          source,
+          status,
+          locationFound,
+          fileName: file.name,
+          storageKey,
+          mimeType,
+          fileSize: file.size,
+          sha256Hash,
+          fileUrl: `https://fly.storage.tigris.dev/${TIGRIS_BUCKET}/${storageKey}`,
+          metadata: metadata || undefined,
+          uploadedBy: session.user.id,
+        },
+      });
+    } catch (dbErr) {
+      await tigris
+        .send(new DeleteObjectCommand({ Bucket: TIGRIS_BUCKET, Key: storageKey }))
+        .catch(() => {});
+      throw dbErr;
+    }
+
     // Best-effort non-blocking persistent WebP preview derivative generation keyed by S3 ETag
     void persistDerivativesForUpload({
       sourceKey: storageKey,
       sourceBuffer: buffer,
       mimeType,
       versionHint: putRes.ETag,
-    });
-
-    const fileUrl = `https://fly.storage.tigris.dev/${TIGRIS_BUCKET}/${storageKey}`;
-
-    // Create Database Record with complete metadata linked to targetCase.id (UUID)
-    const evidence = await prisma.evidence.create({
-      data: {
-        caseId: targetCase.id,
-        criminalId: resolvedCriminalDbId || undefined,
-        title,
-        description,
-        category: detectedCategory,
-        source,
-        status,
-        locationFound,
-        fileName: file.name,
-        storageKey,
-        mimeType,
-        fileSize: file.size,
-        sha256Hash,
-        fileUrl,
-        metadata: metadata || undefined,
-        uploadedBy: session.user.id,
-      },
     });
 
     // Write persistent Audit Log
@@ -194,6 +219,11 @@ export async function uploadEvidence(formData: FormData) {
     // Revalidate routes and cache tags
     revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
     revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
+    broadcastForensicEvent({
+      type: "EVIDENCE_UPDATED",
+      data: { caseId: targetCase.id, evidenceId: evidence.id, action: "uploaded" },
+      timestamp: Date.now(),
+    });
     revalidatePath(`/cases/${targetCase.caseNumber}`);
     revalidatePath(`/case-details/${targetCase.caseNumber}`);
     revalidatePath(`/dashboard/cases/${targetCase.id}`);
@@ -276,6 +306,11 @@ export async function deleteEvidence(evidenceId: string, caseId: string) {
     const targetCaseNumber = evidence.case?.caseNumber;
     revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
     revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
+    broadcastForensicEvent({
+      type: "EVIDENCE_UPDATED",
+      data: { caseId: evidence.caseId, evidenceId, action: "deleted" },
+      timestamp: Date.now(),
+    });
     revalidatePath(`/cases/${evidence.caseId}`);
     revalidatePath(`/case-details/${evidence.caseId}`);
     revalidatePath(`/dashboard/cases/${evidence.caseId}`);
@@ -336,6 +371,11 @@ export async function updateEvidenceStatus(
     const targetCaseNumber = updated.case?.caseNumber;
     revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
     revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
+    broadcastForensicEvent({
+      type: "EVIDENCE_UPDATED",
+      data: { caseId: updated.caseId, evidenceId, action: "status_updated" },
+      timestamp: Date.now(),
+    });
     revalidatePath(`/cases/${caseId}`);
     revalidatePath(`/case-details/${caseId}`);
     revalidatePath(`/dashboard/cases/${caseId}`);

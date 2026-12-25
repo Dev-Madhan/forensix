@@ -331,7 +331,8 @@
   }
 
   /* Printable sheet: flush 100% width with sharp borders */
-  #forensix-printable-sheet {
+  #forensix-printable-sheet,
+  #forensix-report-print-sheet {
     display: block !important;
     position: static !important;
     width: 100% !important;
@@ -341,10 +342,20 @@
     padding: 16px 20px !important;
     background: #ffffff !important;
     color: #111827 !important;
-    border: 1.5px solid #374151 !important;
-    border-radius: 6px !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 4px !important;
     box-shadow: none !important;
-    page-break-inside: avoid;
+  }
+
+  #forensix-report-print-sheet * {
+    background-color: transparent !important;
+    color: #111827 !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  body:has(#forensix-report-print-sheet) main,
+  body:has(#forensix-report-print-sheet) [data-slot="sidebar-wrapper"] {
+    display: none !important;
   }
 
   /* ─────────────────────────────────────────────────────────────

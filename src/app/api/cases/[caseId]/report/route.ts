@@ -34,7 +34,7 @@ export async function GET(
       role: (session.user as { role?: string })?.role || "INVESTIGATOR",
     };
 
-    // Retrieve report source (Prisma database record with fallback)
+    // Retrieve real authorized report source from database
     const source = await getCaseReportSource(caseId);
 
     if (!source) {
@@ -44,7 +44,7 @@ export async function GET(
       );
     }
 
-    // Transform into CaseReportData DTO
+    // Transform into CaseReportData DTO (zero mock fallbacks)
     const reportData = buildCaseReportData(source, sessionUser);
 
     // Render PDF Document directly into a Node.js Buffer

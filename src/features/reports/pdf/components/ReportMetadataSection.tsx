@@ -39,9 +39,9 @@ export function ReportMetadataSection({ data }: { data: CaseReportData }) {
               <Text style={reportStyles.value}>{data.report.generatedAt}</Text>
             </View>
             <View style={reportStyles.row}>
-              <Text style={reportStyles.label}>Integrity Status:</Text>
-              <Text style={[reportStyles.valueBold, { color: "#15803D" }]}>
-                Cryptographically Sealed
+              <Text style={reportStyles.label}>Integrity Hash:</Text>
+              <Text style={[reportStyles.valueBold, { fontSize: 6.8 }]}>
+                {data.report.fileHash || "Not computed"}
               </Text>
             </View>
           </View>

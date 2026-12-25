@@ -1,15 +1,11 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/session";
 import { getCaseReportSource } from "@/features/reports/queries";
-import { resolveCaseBySlug } from "@/features/cases/resolve-case";
+import { escapeSafeCsvCell } from "@/features/reports/export/csv-builder";
+import { recordAuditLogAction } from "@/features/audit/actions";
 
 export const runtime = "nodejs";
-
-function escapeCsvField(val: unknown): string {
-  if (val === null || val === undefined) return '""';
-  const str = String(val).replace(/"/g, '""');
-  return `"${str}"`;
-}
 
 export async function GET(
   request: Request,
@@ -29,170 +25,155 @@ export async function GET(
     const { searchParams } = new URL(request.url);
     const format = (searchParams.get("format") || "json").toLowerCase();
 
-    // Retrieve full data source (Prisma database + resolved fallbacks)
     const source = await getCaseReportSource(caseId);
-    const resolvedCase = await resolveCaseBySlug(caseId).catch(() => null);
-
-    if (!source && !resolvedCase) {
+    if (!source) {
       return NextResponse.json({ error: "Case not found" }, { status: 404 });
     }
 
-    const dbCase = source?.dbCase;
-    const caseNumber = dbCase?.caseNumber || resolvedCase?.caseNumber || caseId;
-    const title = dbCase?.title || resolvedCase?.title || "Forensic Investigation";
-    const status = dbCase?.status || resolvedCase?.status || "UNDER_INVESTIGATION";
-    const priority = dbCase?.priority || resolvedCase?.priority || "HIGH";
-    const location = resolvedCase?.location || "Chennai, TN";
-    const dateReported = resolvedCase?.dateReported || new Date().toISOString();
-    const timeOfIncident = resolvedCase?.timeOfIncident || "09:14 PM";
-    const description = dbCase?.description || resolvedCase?.description || "";
-    const assignedOfficer =
-      dbCase?.assignedTo?.name || resolvedCase?.assignedToName || "Lead Investigator";
-    const assignedEmail =
-      dbCase?.assignedTo?.email || resolvedCase?.assignedToEmail || "officer@forensix.gov";
+    const { dbCase, resolvedDetail } = source;
+    const caseNumber = dbCase.caseNumber;
+    const title = dbCase.title;
+    const status = dbCase.status;
+    const priority = dbCase.priority;
+    const location =
+      resolvedDetail?.location && resolvedDetail.location !== "Not specified"
+        ? resolvedDetail.location
+        : "Not recorded";
+    const dateReported = dbCase.createdAt.toISOString();
+    const timeOfIncident = resolvedDetail?.timeOfIncident || "Not recorded";
+    const description = dbCase.description || "";
+    const assignedOfficer = dbCase.assignedTo.name;
+    const assignedEmail = dbCase.assignedTo.email;
 
-    // Compile Evidence
-    const evidenceList = (dbCase?.evidences && dbCase.evidences.length > 0)
-      ? dbCase.evidences.map((e: { id: string; name?: string; title?: string; fileName?: string; type?: string; category?: string; location?: string; custodian?: string; uploadedAt?: Date | string; status?: string; hash?: string; sha256Hash?: string | null }) => ({
-          id: e.id,
-          name: e.name || e.title || e.fileName || "Evidence item",
-          type: e.type || "PHYSICAL",
-          category: e.category || "Physical Evidence",
-          locationFound: e.location || location,
-          custodian: e.custodian || assignedOfficer,
-          dateLogged: e.uploadedAt ? new Date(e.uploadedAt).toISOString() : new Date().toISOString(),
-          status: e.status || "SECURED_IN_LAB",
-          hash: e.hash || e.sha256Hash || `SHA256-${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
-        }))
-      : (source?.mockEvidence || []).map((e: { id: string; title?: string; name?: string; type?: string; category?: string; location?: string; custodian?: string; collectedDate?: string; status?: string; hash?: string }) => ({
-          id: e.id,
-          name: e.title || e.name || "Evidence item",
-          type: e.type,
-          category: e.category,
-          locationFound: e.location || location,
-          custodian: e.custodian || assignedOfficer,
-          dateLogged: e.collectedDate || dateReported,
-          status: e.status,
-          hash: e.hash || `SHA256-${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
-        }));
-
-    // Compile Suspects
-    const suspectsList = (source?.mockSuspects || []).map((s: { id: string; name: string; alias?: string; status?: string; age?: number; threatLevel?: string; matchScore?: number; notes?: string }) => ({
-      id: s.id,
-      name: s.name,
-      alias: s.alias || "None Recorded",
-      status: s.status || "PERSON_OF_INTEREST",
-      age: s.age || 32,
-      threatLevel: s.threatLevel || "ELEVATED",
-      matchScore: s.matchScore || 0.85,
-      notes: s.notes || "Identified through surveillance match correlation.",
+    const evidenceList = dbCase.evidences.map((e) => ({
+      id: e.id,
+      name: e.title || e.fileName,
+      type: e.mimeType,
+      category: e.category || "DOCUMENT",
+      locationFound: e.locationFound || "Not recorded",
+      custodian: e.uploadedBy,
+      dateLogged: e.uploadedAt.toISOString(),
+      status: e.status || "VERIFIED",
+      sha256Hash: e.sha256Hash,
     }));
 
-    // Compile Witnesses
-    const witnessesList = (dbCase?.witnesses && dbCase.witnesses.length > 0)
-      ? dbCase.witnesses.map((w: { id: string; name: string; statement?: string | null; contactInfo?: string | null }) => ({
-          id: w.id,
-          name: w.name,
-          statement: w.statement || "No statement text logged.",
-          contact: w.contactInfo || "Confidential",
-        }))
-      : [
-          {
-            id: "wit-01",
-            name: "Security Guard - Day Shift",
-            statement: "Observed perpetrator entering via east stairwell at approximately 21:12 hours.",
-            contact: "Protected Witness",
-          },
-        ];
+    const suspectsList = dbCase.suspects.map((s) => ({
+      id: s.criminal.criminalId,
+      name: `${s.criminal.firstName} ${s.criminal.lastName}`.trim(),
+      alias: s.criminal.alias || "None Recorded",
+      status: s.status,
+      role: s.role,
+      riskLevel: s.criminal.riskLevel,
+      matchConfidence: s.matchConfidence,
+      notes: s.notes || "",
+    }));
+
+    const witnessesList = dbCase.witnesses.map((w) => ({
+      id: w.id,
+      name: w.isProtected ? `Protected Witness (${w.witnessType})` : w.name,
+      statement: w.statement || "No statement text logged.",
+      contact: w.isProtected ? "Redacted" : w.contactInfo || "Not recorded",
+      interviewDate: w.interviewDate.toISOString(),
+    }));
 
     const safeCaseNumber = caseNumber.replace(/[^a-zA-Z0-9_-]/g, "_");
 
-    // CSV format
+    await recordAuditLogAction({
+      caseId: dbCase.id,
+      caseNumber: dbCase.caseNumber,
+      action: "REPORT_EXPORTED",
+      entityType: "Case",
+      entityId: dbCase.id,
+      details: { format: format.toUpperCase(), source: "case_export_endpoint" },
+    }).catch(() => {});
+
     if (format === "csv") {
       const csvLines: string[] = [];
 
-      // Section 1: Case Overview
       csvLines.push("--- FORENSIX CASE DOSSIER METADATA ---");
-      csvLines.push("Case Number,Title,Status,Priority,Case Type,Date Reported,Time Incident,Location,Lead Investigator,Officer Email,Description");
+      csvLines.push(
+        "Case Number,Title,Status,Priority,Case Type,Date Reported,Time Incident,Location,Lead Investigator,Officer Email,Description"
+      );
       csvLines.push(
         [
-          escapeCsvField(caseNumber),
-          escapeCsvField(title),
-          escapeCsvField(status),
-          escapeCsvField(priority),
-          escapeCsvField(resolvedCase?.caseType || "Theft"),
-          escapeCsvField(dateReported),
-          escapeCsvField(timeOfIncident),
-          escapeCsvField(location),
-          escapeCsvField(assignedOfficer),
-          escapeCsvField(assignedEmail),
-          escapeCsvField(description),
+          escapeSafeCsvCell(caseNumber),
+          escapeSafeCsvCell(title),
+          escapeSafeCsvCell(status),
+          escapeSafeCsvCell(priority),
+          escapeSafeCsvCell(resolvedDetail?.caseType || "General Investigation"),
+          escapeSafeCsvCell(dateReported),
+          escapeSafeCsvCell(timeOfIncident),
+          escapeSafeCsvCell(location),
+          escapeSafeCsvCell(assignedOfficer),
+          escapeSafeCsvCell(assignedEmail),
+          escapeSafeCsvCell(description),
         ].join(",")
       );
       csvLines.push("");
 
-      // Section 2: Evidence Register
       csvLines.push("--- PHYSICAL & DIGITAL EVIDENCE REGISTER ---");
-      csvLines.push("Evidence ID,Item Name,Type,Category,Location Found,Custodian,Date Logged,Chain of Custody Status,Integrity Hash");
+      csvLines.push(
+        "Evidence ID,Item Name,MIME Type,Category,Location Found,Uploaded By,Date Logged,Status,SHA-256 Hash"
+      );
       for (const ev of evidenceList) {
         csvLines.push(
           [
-            escapeCsvField(ev.id),
-            escapeCsvField(ev.name),
-            escapeCsvField(ev.type),
-            escapeCsvField(ev.category),
-            escapeCsvField(ev.locationFound),
-            escapeCsvField(ev.custodian),
-            escapeCsvField(ev.dateLogged),
-            escapeCsvField(ev.status),
-            escapeCsvField(ev.hash),
+            escapeSafeCsvCell(ev.id),
+            escapeSafeCsvCell(ev.name),
+            escapeSafeCsvCell(ev.type),
+            escapeSafeCsvCell(ev.category),
+            escapeSafeCsvCell(ev.locationFound),
+            escapeSafeCsvCell(ev.custodian),
+            escapeSafeCsvCell(ev.dateLogged),
+            escapeSafeCsvCell(ev.status),
+            escapeSafeCsvCell(ev.sha256Hash),
           ].join(",")
         );
       }
       csvLines.push("");
 
-      // Section 3: Suspects & Persons of Interest
-      csvLines.push("--- SUSPECTS & PERSONS OF INTEREST ---");
-      csvLines.push("Suspect ID,Full Name,Known Alias,Status,Age,Threat Level,Confidence Score,Investigative Notes");
+      csvLines.push("--- LINKED SUSPECTS & PERSONS OF INTEREST ---");
+      csvLines.push(
+        "Subject ID,Full Name,Known Alias,Case Status,Role,Risk Level,Confidence Score,Investigative Notes"
+      );
       for (const sus of suspectsList) {
         csvLines.push(
           [
-            escapeCsvField(sus.id),
-            escapeCsvField(sus.name),
-            escapeCsvField(sus.alias),
-            escapeCsvField(sus.status),
-            escapeCsvField(sus.age),
-            escapeCsvField(sus.threatLevel),
-            escapeCsvField(sus.matchScore),
-            escapeCsvField(sus.notes),
+            escapeSafeCsvCell(sus.id),
+            escapeSafeCsvCell(sus.name),
+            escapeSafeCsvCell(sus.alias),
+            escapeSafeCsvCell(sus.status),
+            escapeSafeCsvCell(sus.role),
+            escapeSafeCsvCell(sus.riskLevel),
+            escapeSafeCsvCell(sus.matchConfidence),
+            escapeSafeCsvCell(sus.notes),
           ].join(",")
         );
       }
 
-      const csvContent = "\uFEFF" + csvLines.join("\r\n"); // UTF-8 BOM
+      const csvContent = "\uFEFF" + csvLines.join("\r\n");
       return new NextResponse(csvContent, {
         status: 200,
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": `attachment; filename="FORENSIX-${safeCaseNumber}-DATA.csv"`,
-          "Cache-Control": "no-store",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
         },
       });
     }
 
-    // Default JSON Dossier
-    const exportPayload = {
+    const corePayload = {
       system: "FORENSIX CRIMINAL FORENSIC INTELLIGENCE PLATFORM",
-      version: "3.2.0-LTS",
       classification: "LAW ENFORCEMENT SENSITIVE // OFFICIAL USE ONLY",
       exportTimestamp: new Date().toISOString(),
       caseOverview: {
-        id: dbCase?.id || resolvedCase?.id || caseId,
+        id: dbCase.id,
         caseNumber,
         title,
         status,
         priority,
-        caseType: resolvedCase?.caseType || "Theft",
+        caseType: resolvedDetail?.caseType || "General Investigation",
         dateReported,
         timeOfIncident,
         location,
@@ -200,10 +181,9 @@ export async function GET(
         assignedOfficer: {
           name: assignedOfficer,
           email: assignedEmail,
-          role: "Lead Forensic Investigator",
+          role: dbCase.assignedTo.role,
         },
-        createdBy: resolvedCase?.createdBy || "System Intake",
-        lastUpdated: resolvedCase?.lastUpdated || new Date().toISOString(),
+        lastUpdated: dbCase.updatedAt.toISOString(),
       },
       evidenceRegistry: {
         totalItems: evidenceList.length,
@@ -217,10 +197,16 @@ export async function GET(
         totalWitnesses: witnessesList.length,
         witnesses: witnessesList,
       },
-      auditAndChainOfCustody: {
-        integrityAlgorithm: "SHA-256",
-        exportVerificationSignature: `FX-SIG-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        status: "VERIFIED_ACTIVE",
+    };
+
+    const canonical = JSON.stringify(corePayload);
+    const payloadSha256 = crypto.createHash("sha256").update(canonical).digest("hex");
+
+    const exportPayload = {
+      ...corePayload,
+      integrity: {
+        algorithm: "SHA-256",
+        payloadSha256,
       },
     };
 
@@ -229,13 +215,14 @@ export async function GET(
       headers: {
         "Content-Type": "application/json; charset=utf-8",
         "Content-Disposition": `attachment; filename="FORENSIX-${safeCaseNumber}-DOSSIER.json"`,
-        "Cache-Control": "no-store",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (error) {
     console.error("Export case data route failed:", error);
     return NextResponse.json(
-      { error: "Failed to export case data", message: error instanceof Error ? error.message : "Unknown error" },
+      { error: "Failed to export case data" },
       { status: 500 }
     );
   }

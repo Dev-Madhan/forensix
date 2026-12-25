@@ -200,7 +200,6 @@ export function RecentSketches({ sketches = [] }: RecentSketchesProps) {
               <CardTitle className="text-sm sm:text-base font-semibold tracking-tight text-foreground font-heading whitespace-nowrap">
                 Recent Sketches
               </CardTitle>
-              <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" title="Live sync" />
               {hasSketches && (
                 <Badge variant="secondary" className="text-[10px] font-mono h-4 px-1.5 font-medium shrink-0">
                   {sketches.length}

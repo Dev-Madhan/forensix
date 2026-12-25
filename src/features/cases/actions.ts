@@ -280,6 +280,16 @@ export async function archiveCase(
 
       revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
       revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
+      broadcastForensicEvent({
+        type: "CASE_STATUS_CHANGED",
+        data: {
+          id: updatedCase.id,
+          caseNumber: updatedCase.caseNumber,
+          title: updatedCase.title,
+          status: updatedCase.status,
+        },
+        timestamp: Date.now(),
+      });
       revalidatePath("/dashboard/cases");
       revalidatePath(`/dashboard/cases/${updatedCase.id}`);
       revalidatePath(`/case-details/${updatedCase.caseNumber}`);
@@ -361,6 +371,16 @@ export async function unarchiveCase(
 
       revalidateTag(CACHE_TAGS.CASES, { expire: 0 });
       revalidateTag(CACHE_TAGS.DASHBOARD, { expire: 0 });
+      broadcastForensicEvent({
+        type: "CASE_STATUS_CHANGED",
+        data: {
+          id: updatedCase.id,
+          caseNumber: updatedCase.caseNumber,
+          title: updatedCase.title,
+          status: updatedCase.status,
+        },
+        timestamp: Date.now(),
+      });
       revalidatePath("/dashboard/cases");
       revalidatePath(`/dashboard/cases/${updatedCase.id}`);
       revalidatePath(`/case-details/${updatedCase.caseNumber}`);

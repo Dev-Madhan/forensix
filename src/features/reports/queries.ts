@@ -1,30 +1,119 @@
-import { prisma } from "@/lib/prisma";
+import { prisma, withDbRetry } from "@/lib/prisma";
 import { resolveCaseBySlug } from "@/features/cases/resolve-case";
-import { MOCK_EVIDENCE_ITEMS } from "@/features/cases/components/evidence/mock-evidence";
-import { MOCK_CASE_SKETCHES } from "@/features/cases/components/suspects/mock-case-sketches";
-import { INITIAL_SUSPECTS } from "@/features/cases/components/suspects/mock-suspects";
 
 export interface CaseReportRawSource {
-  dbCase: any | null;
-  resolvedDetail: any;
-  mockEvidence: typeof MOCK_EVIDENCE_ITEMS;
-  mockSketches: typeof MOCK_CASE_SKETCHES;
-  mockSuspects: typeof INITIAL_SUSPECTS;
+  dbCase: {
+    id: string;
+    caseNumber: string;
+    title: string;
+    description: string | null;
+    status: string;
+    priority: string;
+    createdAt: Date;
+    updatedAt: Date;
+    assignedTo: {
+      id: string;
+      name: string;
+      email: string;
+      role: string;
+    };
+    witnesses: Array<{
+      id: string;
+      name: string;
+      contactInfo: string | null;
+      statement: string | null;
+      witnessType: string;
+      credibility: string;
+      isProtected: boolean;
+      interviewDate: Date;
+      createdAt: Date;
+      sketches: Array<{ id: string }>;
+    }>;
+    sketches: Array<{
+      id: string;
+      imageUrl: string;
+      description: string | null;
+      createdAt: Date;
+      witness: { name: string } | null;
+      recognitionResults: Array<{
+        id: string;
+        matchScore: number;
+        status: string;
+        createdAt: Date;
+        criminal: {
+          id: string;
+          criminalId: string;
+          firstName: string;
+          lastName: string;
+          alias: string | null;
+        };
+      }>;
+    }>;
+    evidences: Array<{
+      id: string;
+      title: string | null;
+      description: string | null;
+      category: string | null;
+      source: string | null;
+      status: string | null;
+      locationFound: string | null;
+      fileName: string;
+      mimeType: string;
+      fileSize: number;
+      sha256Hash: string;
+      storageKey: string;
+      uploadedBy: string;
+      uploadedAt: Date;
+    }>;
+    suspects: Array<{
+      id: string;
+      status: string;
+      role: string;
+      matchConfidence: number;
+      notes: string | null;
+      addedAt: Date;
+      criminal: {
+        id: string;
+        criminalId: string;
+        firstName: string;
+        lastName: string;
+        alias: string | null;
+        riskLevel: string;
+        status: string;
+        lastKnownLocation: string | null;
+      };
+    }>;
+    reports: Array<{
+      id: string;
+      title: string;
+      createdAt: Date;
+      author: { name: string; role: string };
+    }>;
+  };
+  auditLogs: Array<{
+    id: string;
+    action: string;
+    entityType: string;
+    entityId: string | null;
+    details: unknown;
+    createdAt: Date;
+    user: { name: string; role: string } | null;
+  }>;
+  resolvedDetail: Awaited<ReturnType<typeof resolveCaseBySlug>> | null;
 }
 
 /**
- * Retrieves the comprehensive raw source data required to compile a case report.
- * Strictly queries Prisma first with all relations, and gracefully supplements
- * with case metadata if relations are not yet populated in the database.
+ * Retrieves strictly authorized, real database records required to compile a case report.
+ * Zero mock fallbacks: missing child relations remain empty arrays.
  */
 export async function getCaseReportSource(
   caseIdentifier: string
 ): Promise<CaseReportRawSource | null> {
   const decodedId = decodeURIComponent(caseIdentifier).trim();
+  if (!decodedId) return null;
 
-  let dbCase = null;
-  try {
-    dbCase = await prisma.case.findFirst({
+  const dbCase = await withDbRetry(() =>
+    prisma.case.findFirst({
       where: {
         OR: [
           { id: decodedId },
@@ -32,55 +121,151 @@ export async function getCaseReportSource(
         ],
       },
       include: {
-        assignedTo: true,
+        assignedTo: {
+          select: { id: true, name: true, email: true, role: true },
+        },
         witnesses: {
-          include: {
-            sketches: true,
+          orderBy: { interviewDate: "desc" },
+          select: {
+            id: true,
+            name: true,
+            contactInfo: true,
+            statement: true,
+            witnessType: true,
+            credibility: true,
+            isProtected: true,
+            interviewDate: true,
+            createdAt: true,
+            sketches: { select: { id: true } },
           },
+          take: 100,
         },
         sketches: {
-          include: {
-            witness: true,
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true,
+            imageUrl: true,
+            description: true,
+            createdAt: true,
+            witness: { select: { name: true } },
             recognitionResults: {
-              include: {
-                criminal: true,
+              orderBy: { matchScore: "desc" },
+              select: {
+                id: true,
+                matchScore: true,
+                status: true,
+                createdAt: true,
+                criminal: {
+                  select: {
+                    id: true,
+                    criminalId: true,
+                    firstName: true,
+                    lastName: true,
+                    alias: true,
+                  },
+                },
               },
+              take: 20,
             },
           },
+          take: 50,
         },
         evidences: {
           orderBy: { uploadedAt: "desc" },
+          select: {
+            id: true,
+            title: true,
+            description: true,
+            category: true,
+            source: true,
+            status: true,
+            locationFound: true,
+            fileName: true,
+            mimeType: true,
+            fileSize: true,
+            sha256Hash: true,
+            storageKey: true,
+            uploadedBy: true,
+            uploadedAt: true,
+          },
+          take: 200,
+        },
+        suspects: {
+          orderBy: { addedAt: "desc" },
+          select: {
+            id: true,
+            status: true,
+            role: true,
+            matchConfidence: true,
+            notes: true,
+            addedAt: true,
+            criminal: {
+              select: {
+                id: true,
+                criminalId: true,
+                firstName: true,
+                lastName: true,
+                alias: true,
+                riskLevel: true,
+                status: true,
+                lastKnownLocation: true,
+              },
+            },
+          },
+          take: 100,
         },
         reports: {
           orderBy: { createdAt: "desc" },
-          include: {
-            author: true,
+          select: {
+            id: true,
+            title: true,
+            createdAt: true,
+            author: { select: { name: true, role: true } },
           },
+          take: 50,
         },
-        // Audit logs can be matched by entityId
       },
-    });
-  } catch (error) {
-    console.warn("Database query skipped or unavailable in getCaseReportSource:", error);
-  }
+    })
+  );
 
-  // Also resolve case details via existing resolver for consistent metadata
-  let resolvedDetail;
-  try {
-    resolvedDetail = await resolveCaseBySlug(caseIdentifier);
-  } catch {
-    if (!dbCase) return null;
-  }
-
-  if (!dbCase && !resolvedDetail) {
+  if (!dbCase) {
     return null;
+  }
+
+  const evidenceIds = dbCase.evidences.map((e) => e.id);
+  const auditLogs = await withDbRetry(() =>
+    prisma.auditLog.findMany({
+      where: {
+        OR: [
+          { entityId: dbCase.id },
+          { entityId: dbCase.caseNumber },
+          ...(evidenceIds.length > 0 ? [{ entityId: { in: evidenceIds } }] : []),
+        ],
+      },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        action: true,
+        entityType: true,
+        entityId: true,
+        details: true,
+        createdAt: true,
+        user: { select: { name: true, role: true } },
+      },
+      take: 100,
+    })
+  );
+
+  let resolvedDetail: Awaited<ReturnType<typeof resolveCaseBySlug>> | null = null;
+  try {
+    resolvedDetail = await resolveCaseBySlug(dbCase.id);
+  } catch {
+    resolvedDetail = null;
   }
 
   return {
     dbCase,
+    auditLogs,
     resolvedDetail,
-    mockEvidence: MOCK_EVIDENCE_ITEMS,
-    mockSketches: MOCK_CASE_SKETCHES,
-    mockSuspects: INITIAL_SUSPECTS,
   };
 }

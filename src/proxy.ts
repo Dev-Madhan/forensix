@@ -3,7 +3,7 @@ import { getSessionCookie } from "better-auth/cookies";
 import { auth } from "@/lib/auth";
 
 // Routes that require authentication
-const PROTECTED_ROUTES = ["/dashboard", "/cases", "/case-details", "/criminals", "/sketch", "/admin", "/profile", "/settings"];
+const PROTECTED_ROUTES = ["/dashboard", "/cases", "/case-details", "/criminals", "/reports", "/evidence", "/sketch", "/admin", "/profile", "/settings"];
 
 // Routes only for unauthenticated users
 const AUTH_ROUTES = ["/auth", "/signup"];
